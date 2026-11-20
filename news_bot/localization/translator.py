@@ -347,24 +347,37 @@ def translate_and_restyle_to_chinese(english_summary_data: dict) -> dict | None:
             logger.info(f"[TRANSLATE] Response received: {len(full_response_text)} chars (took {elapsed:.2f}s)")
             logger.debug(f"[TRANSLATE] Response preview: {full_response_text[:200]}...")
             
-            # Parse the response - look for "Chinese Title:" prefix
-            lines = full_response_text.split('\n')
+            # Parse the response - look for "Chinese Title:" prefix. Code-fence lines are
+            # dropped up front so a reply wrapped in ``` parses like a bare one.
+            lines = [line for line in full_response_text.split('\n') if not openrouter_client.is_code_fence(line)]
+            while lines and not lines[0].strip():
+                lines.pop(0)
             title_line_idx = None
+            title_value = None
             for i, line in enumerate(lines):
-                if line.strip().startswith("Chinese Title:"):
+                # Tolerates "**Chinese Title:**", "## Chinese Title:" and a full-width colon.
+                title_value = openrouter_client.value_after_label(line, "Chinese Title")
+                if title_value is not None:
                     title_line_idx = i
                     break
-            
+
             if title_line_idx is not None:
                 logger.debug(f"[TRANSLATE] Found 'Chinese Title:' at line {title_line_idx}")
-                # Extract title
-                title_line = lines[title_line_idx].replace("Chinese Title:", "").strip()
-                chinese_title = title_line
-                
-                # Extract report body (everything after title line, skipping blank lines)
+                body_start = title_line_idx + 1
+                if not title_value:
+                    # Label on its own line, title on the next non-blank line.
+                    while body_start < len(lines) and not lines[body_start].strip():
+                        body_start += 1
+                    if body_start < len(lines):
+                        title_value = openrouter_client.strip_markdown_emphasis(lines[body_start])
+                        body_start += 1
+                chinese_title = title_value or ""
+
+                # Extract report body (everything after the title, skipping blank lines).
+                # Bold markers are removed; the body's own full-width punctuation is kept.
                 report_lines = []
-                for i in range(title_line_idx + 1, len(lines)):
-                    line = lines[i].strip()
+                for i in range(body_start, len(lines)):
+                    line = lines[i].strip().replace("**", "")
                     if line:  # Skip blank lines
                         report_lines.append(line)
                 
@@ -382,7 +395,7 @@ def translate_and_restyle_to_chinese(english_summary_data: dict) -> dict | None:
                 print(f"Warning: OpenRouter response did not start with 'Chinese Title:' for {source_url}. Attempting to parse...")
                 if lines:
                     # Try to use first line as title if it looks like a title
-                    first_line = lines[0].strip()
+                    first_line = openrouter_client.strip_markdown_emphasis(lines[0])
                     if len(first_line) <= 30 and not first_line.endswith('。'):
                         chinese_title = first_line
                         refined_chinese_report = '\n'.join(lines[1:]).strip() if len(lines) > 1 else default_error_return["refined_chinese_news_report"]

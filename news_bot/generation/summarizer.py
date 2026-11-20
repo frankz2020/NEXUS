@@ -1,6 +1,7 @@
 # news_bot/generation/summarizer.py
 
 import logging
+import re
 import time
 from ..core import config
 from ..utils import prompt_logger, openrouter_client
@@ -9,6 +10,13 @@ from ..utils import prompt_logger, openrouter_client
 logger = logging.getLogger('summarizer')
 
 SUMMARY_ERROR_PREFIXES = ("Summarization failed", "Summarization skipped")
+
+# The prompt ends with "Detailed News Summary (...):", which some models echo back
+# (sometimes bold or as a heading) before the summary itself.
+_ECHOED_SUMMARY_LABEL = re.compile(
+    r"^\s*(?:#{1,6}\s*)?[*_]*\s*(?:Detailed\s+)?(?:News\s+)?Summary\b[^:\n]{0,80}:[*_]*\s*",
+    re.IGNORECASE,
+)
 
 
 def is_summary_usable(summary: str | None) -> bool:
@@ -174,6 +182,10 @@ Detailed News Summary (5-7 sentences, 100-180 words, for {audience_en}):
             logger.warning(f"[SUMMARIZE] Article content unavailable (extraction returned no real story) for {article_url}")
             print(f"Warning: Article body was not extracted for {article_url}; skipping.")
             return "Summarization skipped: article content unavailable (failed to extract article body)."
+
+        summary_text = openrouter_client.strip_markdown_emphasis(_ECHOED_SUMMARY_LABEL.sub("", summary_text, count=1))
+        if not summary_text:
+            return "Summarization failed: AI returned empty response."
 
         logger.info(f"[SUMMARIZE] ✅ Summary generated: {len(summary_text)} chars (took {elapsed:.2f}s)")
         logger.debug(f"[SUMMARIZE] Summary preview: {summary_text[:150]}...")

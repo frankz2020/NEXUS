@@ -639,7 +639,7 @@ def get_debug_info():
             'MAX_FINAL_REPORTS': config.MAX_FINAL_REPORTS,
             'MAX_SEARCH_RESULTS_TO_PROCESS': config.MAX_SEARCH_RESULTS_TO_PROCESS,
             'OPENROUTER_API_KEY_SET': bool(config.OPENROUTER_API_KEY),
-            'GEMINI_PRO_MODEL': config.GEMINI_PRO_MODEL,
+            'OPENROUTER_MODEL': config.OPENROUTER_MODEL,
         },
         'date_range': {
             'start': config.get_news_date_range()[0].isoformat(),

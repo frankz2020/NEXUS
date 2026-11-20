@@ -42,7 +42,7 @@ def _get_first_env(*names: str, default: str | None = None) -> str | None:
     return default
 
 
-OPENROUTER_MODEL = _get_first_env(
+_MODEL_ENV_NAMES = (
     "OPENROUTER_MODEL",
     "OPUS_MODEL",
     "OPUS_PRO_MODEL",
@@ -51,8 +51,11 @@ OPENROUTER_MODEL = _get_first_env(
     "GEMINI_SUMMARY_MODEL",
     "OPUS_FLASH_MODEL",
     "GEMINI_FLASH_MODEL",
-    default="anthropic/claude-4.6-opus",
 )
+OPENROUTER_MODEL = _get_first_env(*_MODEL_ENV_NAMES, default="google/gemini-4-neon")
+# Which variable picked the model, so a leftover legacy variable on a deployment
+# (older docs told people to set GEMINI_*_MODEL) is visible in the startup log.
+OPENROUTER_MODEL_SOURCE = next((name for name in _MODEL_ENV_NAMES if os.getenv(name)), "default in config.py")
 OPENROUTER_MODEL_CONTEXT_LIMIT_CHARS = int(
     _get_first_env(
         "OPENROUTER_MODEL_CONTEXT_LIMIT_CHARS",
@@ -68,8 +71,9 @@ OPENROUTER_MODEL_CONTEXT_LIMIT_CHARS = int(
 )
 
 # Without an explicit cap, OpenRouter reserves the model's whole output window
-# (65,536 tokens for Opus) against the balance and refuses every request with a
-# 402 once the balance can't cover that, although our replies are a few hundred tokens.
+# (65,536 tokens for Opus, ~940k for Gemini 4 Neon) against the balance and refuses
+# every request with a 402 once the balance can't cover that, although our replies
+# are a few hundred tokens. Gemini 4 Neon's reasoning tokens also count against this cap.
 OPENROUTER_MAX_TOKENS = int(os.getenv("OPENROUTER_MAX_TOKENS", "8192"))
 
 # The digest is published for a mainland Chinese audience, so verification also asks
@@ -219,7 +223,10 @@ def validate_config():
     
     dotenv_status_message = f"successfully from {DOTENV_PATH}" if os.path.exists(DOTENV_PATH) else "from environment variables (or .env not found/readable)"
     print(f"Configuration loaded {dotenv_status_message}.")
-    print(f"  OPENROUTER_MODEL: {OPENROUTER_MODEL}")
+    print(f"  OPENROUTER_MODEL: {OPENROUTER_MODEL} (from {OPENROUTER_MODEL_SOURCE})")
+    if OPENROUTER_MODEL_SOURCE not in ("OPENROUTER_MODEL", "default in config.py"):
+        print(f"  Warning: model set by legacy variable {OPENROUTER_MODEL_SOURCE}; "
+              f"remove it or set OPENROUTER_MODEL instead.")
     print(f"  Output directory: {DEFAULT_OUTPUT_DIR}")
     
     # Display date range configuration

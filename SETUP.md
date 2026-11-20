@@ -28,11 +28,9 @@ Edit `.env` and add your **OPENROUTER_API_KEY**:
 OPENROUTER_API_KEY="sk-or-v1-your_actual_openrouter_api_key_here"
 ```
 
-**Optional:** You can also configure model names (defaults are already set):
+**Optional:** You can override the model (default is `google/gemini-4-neon`):
 ```env
-GEMINI_FLASH_MODEL="anthropic/claude-4.6-opus"
-GEMINI_SUMMARY_MODEL="anthropic/claude-4.6-opus"
-GEMINI_PRO_MODEL="anthropic/claude-4.6-opus"
+OPENROUTER_MODEL="google/gemini-4-neon"
 ```
 
 ### 4. Optional: Google Docs Export (credentials.json)

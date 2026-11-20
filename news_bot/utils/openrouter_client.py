@@ -1,5 +1,6 @@
 # news_bot/utils/openrouter_client.py
 
+import re
 import requests
 import logging
 import time
@@ -29,6 +30,32 @@ def _coerce_message_content_to_text(message: dict) -> str:
         return "\n".join(parts).strip()
 
     return ""
+
+
+def strip_markdown_emphasis(text: str) -> str:
+    """Drop the bold markers and backticks models sprinkle into plain-text answers."""
+    return text.replace("**", "").replace("`", "").strip()
+
+
+def is_code_fence(line: str) -> bool:
+    return line.strip().startswith("```")
+
+
+def value_after_label(line: str, label: str) -> str | None:
+    """
+    If `line` is the `label: value` line the prompt asked for, return value; else None.
+    Models format these lines differently ("**Label:** v", "1. Label: v", "## Label: v",
+    "Label：v" with a full-width colon), so the match tolerates that dressing while
+    still requiring the label at the start of the line.
+    """
+    match = re.match(
+        rf"^\s*(?:#{{1,6}}\s*|[-*•>]\s+|\d+[.)]\s*)?[*_`]*\s*{re.escape(label)}\s*[*_`]*\s*[:：]\s*",
+        line,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    return strip_markdown_emphasis(line[match.end():])
 
 
 def generate_content_from_messages(messages: list, model: str = None, temperature: float = 0.7) -> str | None:

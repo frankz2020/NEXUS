@@ -407,6 +407,21 @@ def fetch_and_extract_text(url: str, _browser_retry: bool = False) -> str | None
     return None
 
 
+ARTICLE_TYPES = ("News article", "Opinion/Blog", "Event/Announcement", "Type unclear")
+
+
+def _canonical_article_type(value: str) -> str:
+    """
+    Map the model's answer onto the exact labels callers compare against, so
+    "news article." or "News article (campus event)" still count as "News article".
+    """
+    cleaned = value.strip().strip(".'\"").strip().lower()
+    for article_type in ARTICLE_TYPES:
+        if cleaned.startswith(article_type.lower()):
+            return article_type
+    return value.strip()
+
+
 def verify_article_with_gemini(school: dict[str, str], article_text: str, article_url: str, publication_date: str) -> dict | None:
     """
     Verifies an article using Gemini for date extraction and article type assessment.
@@ -527,17 +542,22 @@ Your response (exactly 4 lines as specified above):
                 "article_type_assessment": "Type unclear (OpenRouter parsing error)"
             }
             parsed_items_count = 0
-            for line in lines[:6]:  # four expected lines, with a little slack for stray blank lines
-                line_strip = line.strip()
-                if "Publication Date:" in line_strip and results_from_gemini["publication_date_str"] == "Date not found by OpenRouter":
-                    results_from_gemini["publication_date_str"] = line_strip.split("Publication Date:", 1)[-1].strip()
+            for line in lines:  # first match per label wins, so a later notes line can't override
+                date_value = openrouter_client.value_after_label(line, "Publication Date")
+                type_value = openrouter_client.value_after_label(line, "Article Type")
+                sensitive_value = openrouter_client.value_after_label(line, "Sensitive Topic")
+                if date_value is not None and results_from_gemini["publication_date_str"] == "Date not found by OpenRouter":
+                    # Keep only the ISO date so "**2026-11-17**." still parses; anything else
+                    # counts as not found, which lets the URL date take over below.
+                    iso_match = re.search(r"\d{4}-\d{2}-\d{2}", date_value)
+                    results_from_gemini["publication_date_str"] = iso_match.group(0) if iso_match else "Date not found"
                     parsed_items_count += 1
-                elif "Article Type:" in line_strip and results_from_gemini["article_type_assessment"] == "Type unclear (OpenRouter parsing error)":
-                    results_from_gemini["article_type_assessment"] = line_strip.split("Article Type:", 1)[-1].strip()
+                elif type_value is not None and results_from_gemini["article_type_assessment"] == "Type unclear (OpenRouter parsing error)":
+                    results_from_gemini["article_type_assessment"] = _canonical_article_type(type_value)
                     parsed_items_count += 1
-                elif "Sensitive Topic:" in line_strip and sensitive_topic_answer is None:
-                    # First word only, so "** Yes." or "No (campus event)" still parse.
-                    answer_words = re.findall(r"[a-z]+", line_strip.split("Sensitive Topic:", 1)[-1].lower())
+                elif sensitive_value is not None and sensitive_topic_answer is None:
+                    # First word only, so "Yes." or "No (campus event)" still parse.
+                    answer_words = re.findall(r"[a-z]+", sensitive_value.lower())
                     if answer_words and answer_words[0] in {"yes", "no"}:
                         sensitive_topic_answer = answer_words[0]
                         parsed_items_count += 1
@@ -556,7 +576,8 @@ Your response (exactly 4 lines as specified above):
     # Determine final date string (OpenRouter > URL > Not found)
     final_date_str = gemini_publication_date_str
     date_source_log = "(from OpenRouter)"
-    if final_date_str.lower() == "date not found" or "error" in final_date_str.lower() or not final_date_str.strip():
+    # startswith also covers "Date not found by OpenRouter" (reply had no date line).
+    if final_date_str.lower().startswith("date not found") or "error" in final_date_str.lower() or not final_date_str.strip():
         print(f"Info: OpenRouter did not find date for {article_url}. Attempting URL parse.")
         url_extracted_date = publication_date
         if url_extracted_date:
@@ -577,7 +598,7 @@ Your response (exactly 4 lines as specified above):
         is_recent_status = "Range check disabled"
         is_within_range = True
     else:
-        if final_date_str.lower() == "date not found" or "error" in final_date_str.lower():
+        if final_date_str.lower().startswith("date not found") or "error" in final_date_str.lower():
             is_recent_status = f"Date unclear {date_source_log}"
         else:
             try:
