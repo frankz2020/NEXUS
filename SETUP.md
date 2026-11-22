@@ -28,10 +28,11 @@ Edit `.env` and add your **OPENROUTER_API_KEY**:
 OPENROUTER_API_KEY="sk-or-v1-your_actual_openrouter_api_key_here"
 ```
 
-**Optional:** You can override the model (default is `google/gemini-4-neon`):
+**Optional:** You can override the model (default is `anthropic/claude-4.6-opus`):
 ```env
-OPENROUTER_MODEL="google/gemini-4-neon"
+OPENROUTER_MODEL="anthropic/claude-4.6-opus"
 ```
+To use `google/gemini-4-neon` instead, also set `OPENROUTER_REASONING_EFFORT="low"`; at its default reasoning depth Neon often uses up the whole output budget and returns nothing.
 
 ### 4. Optional: Google Docs Export (credentials.json)
 

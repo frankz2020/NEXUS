@@ -52,7 +52,7 @@ _MODEL_ENV_NAMES = (
     "OPUS_FLASH_MODEL",
     "GEMINI_FLASH_MODEL",
 )
-OPENROUTER_MODEL = _get_first_env(*_MODEL_ENV_NAMES, default="google/gemini-4-neon")
+OPENROUTER_MODEL = _get_first_env(*_MODEL_ENV_NAMES, default="anthropic/claude-4.6-opus")
 # Which variable picked the model, so a leftover legacy variable on a deployment
 # (older docs told people to set GEMINI_*_MODEL) is visible in the startup log.
 OPENROUTER_MODEL_SOURCE = next((name for name in _MODEL_ENV_NAMES if os.getenv(name)), "default in config.py")
@@ -75,6 +75,20 @@ OPENROUTER_MODEL_CONTEXT_LIMIT_CHARS = int(
 # every request with a 402 once the balance can't cover that, although our replies
 # are a few hundred tokens. Gemini 4 Neon's reasoning tokens also count against this cap.
 OPENROUTER_MAX_TOKENS = int(os.getenv("OPENROUTER_MAX_TOKENS", "8192"))
+
+# Sent as OpenRouter's reasoning.effort when set; empty (the default) omits it, so
+# Opus answers directly the way it always has. Set OPENROUTER_REASONING_EFFORT=low
+# when running google/gemini-4-neon: at its default depth Neon spent the whole
+# max_tokens budget reasoning on summaries and translations before writing any text
+# (finish_reason=length, empty content), and 8 of 11 articles in a run were dropped.
+# Effort is the only lever that works on Neon: it refuses to turn reasoning off
+# ("Reasoning is mandatory") and ignored a reasoning token budget (1024 → 5,301 tokens).
+OPENROUTER_REASONING_EFFORT = os.getenv("OPENROUTER_REASONING_EFFORT", "").strip().lower()
+
+# A reply still cut off at OPENROUTER_MAX_TOKENS (empty, or truncated mid-text) is
+# requested once more with this larger cap instead of dropping the article. A value
+# not above OPENROUTER_MAX_TOKENS turns the retry off.
+OPENROUTER_RETRY_MAX_TOKENS = int(os.getenv("OPENROUTER_RETRY_MAX_TOKENS", str(OPENROUTER_MAX_TOKENS * 2)))
 
 # The digest is published for a mainland Chinese audience, so verification also asks
 # the model whether an article centres on one of these topics and drops it if so.
