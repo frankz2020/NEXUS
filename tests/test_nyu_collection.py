@@ -1,5 +1,5 @@
 """Offline checks for the NYU website workflow. No API keys or browser required."""
-from datetime import date
+from datetime import date, datetime, timezone
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -8,7 +8,7 @@ import requests
 from news_bot.core import config, school_config
 from news_bot.discovery import search_client
 from news_bot.discovery.date_extractor import extract_ymd_from_text
-from news_bot.discovery.sources import nyu_scrawler
+from news_bot.discovery.sources import emory_scrawler, nyu_scrawler, ubc_scrawler, usc_scrawler
 from news_bot.processing import article_handler
 from news_bot.utils import http_fetcher
 
@@ -174,12 +174,55 @@ class NYUCollection(TestCase):
         self.assertEqual({(a["title"], a["url_date"]) for a in found},
                          {("Listed", "2026-12-11"), ("Pinned", "2026-12-12")})
 
-    def test_listing_date_wins_over_event_date_in_text(self):
+    def test_model_only_decides_dates_discovery_could_not_confirm(self):
         model = {"publication_date_str": "2026-11-09", "is_recent": "Before range", "is_within_range": False}
-        for method, expected in (("school_news_scan", ("2026-12-11", True)), ("archive_scan", ("2026-11-09", False))):
-            with patch.object(article_handler, "verify_article_with_gemini", return_value=dict(model)):
-                got = article_handler.verify_discovered_article(NYU, {**candidate(LAW), "source_method": method}, "text")
-            self.assertEqual((got["publication_date_str"], got["is_within_range"]), expected)
+        emory = school_config.SCHOOL_PROFILES["emory"]
+        for change, expected in (({}, ("2026-12-11", True)),
+                                 ({"date_is_estimate": True}, ("2026-11-09", False)),
+                                 ({"url_date": None}, ("2026-11-09", False))):
+            with self.subTest(change), \
+                 patch.object(search_client, "emory_scan_archive_pages_for_date_range",
+                              return_value=[{**candidate("https://emorywheel.com/story"), **change}]), \
+                 patch.object(article_handler, "verify_article_with_gemini", return_value=dict(model)):
+                article, = search_client.find_relevant_articles(emory)
+                got = article_handler.verify_discovered_article(emory, article, "text")
+                self.assertEqual((got["publication_date_str"], got["is_within_range"]), expected)
+
+    def test_range_follows_new_york_not_the_server(self):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                moment = datetime(2026, 12, 25, 3, 24, tzinfo=timezone.utc)  # Dec 24, 10:24 pm in New York
+                return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
+        listing = "".join(f'<article time="{when}"><h3 class="o-article__headline"><a href="/news/{when}/">{when}</a></h3></article>'
+                          for when in ("today", "yesterday"))
+        self.fetch.side_effect = lambda url, **kw: page(url, listing)
+        with patch.object(config, "NEWS_START_DATE", None), patch.object(config, "datetime", Clock):
+            self.assertEqual(config.get_news_date_range(), (date(2026, 12, 18), date(2026, 12, 24)))
+            found = ubc_scrawler.ubc_scan_ubyssey_pages_for_date_range()
+        self.assertEqual([(a["title"], a["url_date"]) for a in found],
+                         [("today", "2026-12-24"), ("yesterday", "2026-12-23")])
+
+    def test_estimated_dates_are_marked(self):
+        for when, estimated in (("3H ago", True), ("Dec 12, 2026", False)):
+            self.fetch.side_effect = lambda url, **kw: page(url, (
+                '<section id="component-list-latest-news"><article><a href="https://www.cbsnews.com/news/a/"><h4>T</h4></a>'
+                f'<p class="item__dek">D</p><li class="item__date">{when}</li></article></section>'))
+            article, = usc_scrawler.usc_scan_ubcnews_for_links()
+            self.assertEqual(article["date_is_estimate"], estimated)
+
+        story = "https://news.emory.edu/stories/2026/12/story"
+        ns = 'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
+        for published, estimated in (("<strong>December 12, 2026</strong>", False), ("", True)):
+            pages = {
+                emory_scrawler.EMORY_NEWS_SITEMAP_URL: f"<sitemapindex {ns}><sitemap><loc>https://news.emory.edu/p1</loc></sitemap></sitemapindex>",
+                "https://news.emory.edu/p1": f"<urlset {ns}><url><loc>{story}</loc><lastmod>2026-12-14</lastmod></url></urlset>",
+                story: f"<hgroup><h1>Story</h1>{published}</hgroup>",
+            }
+            self.fetch.side_effect = lambda url, **kw: page(url, pages[url])
+            article, = emory_scrawler.emory_scan_edu_pages_for_date_range()
+            self.assertEqual((article["url_date"], article["date_is_estimate"]),
+                             ("2026-12-14" if estimated else "2026-12-12", estimated))
 
     def test_abbreviated_dates(self):
         for text in ("Dec. 18, 2026", "DEC. 18, 2026", "DEC 18, 2026"):

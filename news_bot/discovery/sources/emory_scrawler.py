@@ -350,6 +350,7 @@ def emory_scan_edu_pages_for_date_range() -> list[dict]:
                     continue
 
                 title, url_date = fetch_emory_story_meta(abs_url)
+                is_estimate = not url_date  # lastmod is the last edit, so the story may be older
                 url_date = url_date or lastmod_date
                 if url_date:
                     article_date = datetime.strptime(url_date, '%Y-%m-%d').date()
@@ -360,7 +361,8 @@ def emory_scan_edu_pages_for_date_range() -> list[dict]:
                     'title': title,
                     'url': abs_url,
                     'snippet': title,
-                    'url_date': url_date
+                    'url_date': url_date,
+                    'date_is_estimate': is_estimate
                 })
                 processed_urls.add(abs_url)
             except Exception as e:

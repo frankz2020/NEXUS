@@ -441,6 +441,7 @@ def worker_url_to_doc(task_id: str, url: str, title: str = None):
         update_task(task_id, status="running", progress=5, message="Fetching article...")
         
         # Import modules (needed if pre-import failed)
+        from news_bot.core import config
         from news_bot.processing import article_handler
         from news_bot.generation import summarizer
         from news_bot.localization import translator
@@ -476,7 +477,7 @@ def worker_url_to_doc(task_id: str, url: str, title: str = None):
         english_report_data = {
             "summary": english_summary,
             "source_url": url,
-            "reported_publication_date": datetime.now().strftime("%Y-%m-%d"),
+            "reported_publication_date": config.today().isoformat(),
             "original_title": title or "Article"
         }
         translation_output = translator.translate_and_restyle_to_chinese(english_report_data)
@@ -494,8 +495,6 @@ def worker_url_to_doc(task_id: str, url: str, title: str = None):
         doc_error = None
         
         # Check if credential files exist OR env vars are present (Cloud-native approach)
-        from news_bot.core import config
-        
         # We no longer strictly enforce file existence here, as google_docs_exporter now supports env vars
         # But we'll still log debug info
         app_dir = os.path.dirname(os.path.abspath(__file__))
@@ -524,8 +523,8 @@ def worker_url_to_doc(task_id: str, url: str, title: str = None):
                         "refined_chinese_news_report": chinese_report,
                         "source_url": url
                     }],
-                    week_start_date=datetime.now().date(),
-                    week_end_date=datetime.now().date(),
+                    week_start_date=config.today(),
+                    week_end_date=config.today(),
                     is_email=False
                 )
                 if doc_link:

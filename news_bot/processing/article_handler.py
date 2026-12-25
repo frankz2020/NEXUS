@@ -176,13 +176,13 @@ def read_discovered_article(article: dict[str, str]) -> str | None:
 
 
 def verify_discovered_article(school: dict[str, str], article: dict[str, str], article_text: str) -> dict | None:
-    """Verify a discovered article, trusting the listing's date for official NYU school pages."""
+    """Verify a discovered article. The model only decides the date if discovery couldn't confirm it."""
     results = verify_article_with_gemini(school, article_text, article["url"], article.get("url_date", "N/A"))
-    if results and article.get("source_method") == "school_news_scan" and article.get("url_date"):
+    if results and article.get("date_confirmed"):
         # Discovery already checked this date against the range. The model only sees the text,
         # where the date of the event being reported often comes before the publication date.
         results["publication_date_str"] = article["url_date"]
-        results["is_recent"] = "Within range (from school news listing)"
+        results["is_recent"] = "Within range (confirmed by discovery)"
         results["is_within_range"] = True
     return results
 

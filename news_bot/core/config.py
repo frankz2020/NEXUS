@@ -3,6 +3,7 @@
 import os
 from dotenv import load_dotenv
 from datetime import datetime, date, timedelta
+from zoneinfo import ZoneInfo
 
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -190,6 +191,13 @@ else:
 RECENCY_THRESHOLD_DAYS = int(os.getenv("RECENCY_THRESHOLD_DAYS", "7"))  # Default to 7 days (one week)
 RECENCY_TIMEDELTA = timedelta(days=RECENCY_THRESHOLD_DAYS)
 
+# "Today" is New York's date, not the server's: Railway runs on UTC, where the next day starts
+# in the New York evening and would push the oldest day out of the range.
+NEWS_TIMEZONE = ZoneInfo("America/New_York")
+
+def today() -> date:
+    return datetime.now(NEWS_TIMEZONE).date()
+
 # Calculate effective date range for news collection
 def get_news_date_range():
     """
@@ -203,7 +211,7 @@ def get_news_date_range():
         end_date = start_date + timedelta(days=RECENCY_THRESHOLD_DAYS - 1)
     else:
         # Default behavior: collect news from the past RECENCY_THRESHOLD_DAYS
-        end_date = date.today()
+        end_date = today()
         start_date = end_date - timedelta(days=RECENCY_THRESHOLD_DAYS - 1)
     
     return start_date, end_date

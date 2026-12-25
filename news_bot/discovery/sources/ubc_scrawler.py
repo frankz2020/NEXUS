@@ -65,9 +65,9 @@ def ubc_scan_ubyssey_pages_for_date_range() -> list[dict]:
             if url_date is None:
                 continue
             if url_date.startswith('today'):
-                url_date = datetime.now().strftime('%Y-%m-%d')
+                url_date = config.today().isoformat()
             elif url_date.startswith('yesterday'):
-                url_date = (datetime.now() - timedelta(days=1)).strftime('%Y-%m-%d')
+                url_date = (config.today() - timedelta(days=1)).isoformat()
             else:
                 # format: Dec. 2, 2025 -> 2025-12-02
                 url_date = extract_date_from_url(url_date)

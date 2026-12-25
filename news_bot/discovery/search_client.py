@@ -331,6 +331,10 @@ def find_relevant_articles(school: dict[str, str], notices: list[str] | None = N
     
     all_discovered_articles.sort(key=sort_key)
     
+    # Verification doesn't check these dates again. Undated articles and estimated dates still need it.
+    for article in all_discovered_articles:
+        article["date_confirmed"] = sort_key(article)[0] == 0 and not article.get("date_is_estimate")
+
     # Show what we're returning
     limited_articles = all_discovered_articles[:config.MAX_SEARCH_RESULTS_TO_PROCESS]
     

@@ -203,7 +203,8 @@ def usc_scan_ubcnews_for_links() -> list[dict]:
             
             dt_str = article.find('li', class_="item__date").text
             # Normalize article date and url_date (YYYY-MM-DD)
-            if 'ago' in dt_str:
+            is_estimate = 'ago' in dt_str
+            if is_estimate:
                 article_date = end_date
                 url_date = article_date.strftime('%Y-%m-%d')
             else:
@@ -223,7 +224,8 @@ def usc_scan_ubcnews_for_links() -> list[dict]:
                 if article_date > end_date:
                     continue
             
-            found_articles.append({"title": title, "url": url, "snippet": title, "url_date": url_date})
+            found_articles.append({"title": title, "url": url, "snippet": title, "url_date": url_date,
+                                   "date_is_estimate": is_estimate})
             processed_urls.add(url)
     except Exception as e:
         print(f"Error fetching USC News page {url}: {e}")
