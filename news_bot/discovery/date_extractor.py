@@ -61,9 +61,9 @@ def extract_ymd_from_text(date_string: str) -> str | None:
 
     # Normalize month abbreviations with trailing periods and edge case "Sept"
     # Remove dots from common month abbreviations like "Mar.", "Aug.", etc.
-    s = re.sub(r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.\b", r"\1", s)
+    s = re.sub(r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.", r"\1", s, flags=re.IGNORECASE)
     # Map non-standard "Sept" to standard "Sep" expected by %b
-    s = re.sub(r"\bSept\b", "Sep", s)
+    s = re.sub(r"\bSept\b", "Sep", s, flags=re.IGNORECASE)
 
     # Try common formats from most to least specific
     candidate_formats = [

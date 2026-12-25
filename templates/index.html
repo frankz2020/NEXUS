@@ -487,6 +487,14 @@
             text-align: right;
         }
 
+        .task-notice {
+            margin-bottom: 8px;
+            font-size: 12px;
+            line-height: 1.4;
+            color: var(--warning);
+            word-break: break-word;
+        }
+
         .task-empty {
             text-align: center;
             padding: 40px 20px;
@@ -1742,6 +1750,12 @@
         }
 
         // Task rendering
+        function taskText(value) {
+            const span = document.createElement('span');
+            span.textContent = value;
+            return span.innerHTML;
+        }
+
         function renderTasks() {
             const container = document.getElementById('taskContainer');
             let taskList = Object.values(tasks).sort((a, b) => 
@@ -1797,6 +1811,12 @@
                     displayTitle = task.params.title || task.params.url || 
                                    task.params.doc_id || `${task.params.url_count || 0} URLs`;
                 }
+                if (task.type === 'full_pipeline') {
+                    displayTitle = task.error || task.message || 'Starting news collection';
+                    if (task.status === 'completed') {
+                        displayTitle = `${task.result?.docs_created ?? 0} documents created`;
+                    }
+                }
                 
                 // Icon based on task type
                 const iconSvg = task.type === 'url_to_doc' 
@@ -1848,7 +1868,7 @@
                         </div>
                         <div class="task-title-row">
                             ${iconSvg}
-                            <div class="task-title">${displayTitle}</div>
+                            <div class="task-title">${taskText(displayTitle)}</div>
                         </div>
                         <div class="task-progress">
                             <div class="progress-bar">
@@ -1856,6 +1876,7 @@
                             </div>
                             <span class="progress-text">${task.progress}%</span>
                         </div>
+                        ${task.result?.notices?.length ? `<div class="task-notice">${task.result.notices.map(taskText).join('<br>')}</div>` : ''}
                         <div class="task-actions">
                             ${hasGdoc ? `<a class="task-btn gdoc" href="${task.result.doc_link}" target="_blank" onclick="event.stopPropagation()">Google Doc</a>` : ''}
                             ${hasMultiImages ? `<button class="task-btn" onclick="scrollToImagePreview('${task.id}'); event.stopPropagation();">Preview</button>` : ''}
@@ -1893,42 +1914,29 @@
                     // Special handling for full_pipeline: add created sub-tasks to frontend
                     if (data.type === 'full_pipeline' && data.result?.created_tasks) {
                         const createdTasks = data.result.created_tasks;
-                        // Fetch full task data from server to get complete info
-                        Promise.all(createdTasks.map(subTask => 
-                            fetch(`/api/tasks/${subTask.task_id}`).then(r => r.json())
-                        )).then(fullTasks => {
-                            fullTasks.forEach(fullTask => {
-                                if (fullTask && fullTask.id) {
-                                    tasks[fullTask.id] = fullTask;
-                                }
-                            });
-                            renderTasks();
-                            showToast(`Pipeline completed: ${createdTasks.length} docs created`);
-                        }).catch(e => {
-                            console.error('Failed to fetch sub-tasks:', e);
-                            // Fallback: use minimal data
-                            createdTasks.forEach(subTask => {
-                                tasks[subTask.task_id] = {
-                                    id: subTask.task_id,
-                                    type: 'url_to_doc',
-                                    status: 'completed',
-                                    progress: 100,
-                                    message: 'Created via pipeline',
-                                    params: { pipeline_task: taskId },
-                                    result: {
-                                        title: subTask.title,
-                                        chinese_title: subTask.title,
-                                        doc_link: subTask.doc_link
-                                    },
-                                    created_at: new Date().toISOString(),
-                                    updated_at: new Date().toISOString()
-                                };
-                            });
-                            renderTasks();
-                            showToast(`Pipeline completed: ${createdTasks.length} docs created`);
-                        });
+                        // Titles and links are already in the completion event. A slow
+                        // detail request must not hold up the entire document queue.
+                        for (const doc of createdTasks) {
+                            const id = doc.task_id;
+                            tasks[id] ??= {
+                                id, type: 'url_to_doc', status: 'completed', progress: 100,
+                                message: 'Created via pipeline',
+                                params: { pipeline_task: taskId },
+                                result: { title: doc.title, chinese_title: doc.title, doc_link: doc.doc_link },
+                                created_at: data.updated_at || new Date().toISOString()
+                            };
+                            fetch(`/api/tasks/${id}`)
+                                .then(response => response.json())
+                                .then(full => {
+                                    // Don't restore a task the user has since removed.
+                                    if (tasks[id] && full.id === id) tasks[id] = full;
+                                })
+                                .catch(error => console.warn('Task details unavailable', id, error));
+                        }
+                        renderTasks();
+                        showToast(`Pipeline completed: ${createdTasks.length} docs created`);
                     } else {
-                        showToast('Task completed successfully');
+                        showToast(data.type === 'full_pipeline' ? data.message : 'Task completed successfully');
                     }
                     
                     if (onComplete) onComplete(data);
@@ -2528,7 +2536,7 @@
                                 <path d="M20 6L9 17l-5-5"/>
                             </svg>
                         </div>
-                        <div class="doc-queue-text">${title}</div>
+                        <div class="doc-queue-text">${taskText(title)}</div>
                     </div>
                 `;
             }).join('');

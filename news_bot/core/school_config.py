@@ -10,6 +10,43 @@ SCHOOL_PROFILES = {
       "https://www.nyu.edu/about/news-publications/news/{year}/{month:02d}.html",
       "https://nyunews.com/news/{year}/{month:02d}/",
     ],
+    # Official school news pages, used only when nyunews.com yields nothing usable (e.g. when
+    # its Cloudflare challenge refuses automated visitors). www.nyu.edu itself is also
+    # challenged, but these schools run their own sites.
+    #   article_pattern: must match an article's full URL
+    #   date: CSS selector for the publication date shown on a card
+    #   card: CSS selector for the card; the one closest around a date is used
+    #   skip (optional): cards containing this selector are ignored
+    #   featured, featured_date (optional): stories pinned to the first page without a date,
+    #     and the selector for the date on the story's own page
+    "school_news_pages": [
+      {"url": "https://engineering.nyu.edu/news",
+       "article_pattern": r"https://engineering\.nyu\.edu/news/[^/?]+",
+       "card": "div.row",
+       "date": ".field--name-created time, .field--name-field-publication-date",
+       # Short notes pointing to other outlets' stories, under those outlets' headlines.
+       "skip": '.field--name-field-story-type:-soup-contains("Tandon in the Media")'},
+      {"url": "https://steinhardt.nyu.edu/news",
+       "article_pattern": r"https://steinhardt\.nyu\.edu/news/[^/?]+",
+       "card": ".card-refresh__content",
+       "date": "time",
+       "featured": ".card--featured",
+       "featured_date": ".page-header__posted-date"},
+      {"url": "https://www.law.nyu.edu/news",
+       "article_pattern": r"https://www\.law\.nyu\.edu/news/[^/?]+",
+       "card": "article",
+       "date": "time"},
+      {"url": "https://publichealth.nyu.edu/events-news/news",
+       "article_pattern": r"https://publichealth\.nyu\.edu/events-news/news/.+",
+       "card": ".card__text",
+       "date": ".card__sub .paragraph"},
+      # Press releases only: Stern's other sections are mostly media-mention blurbs.
+      # Releases from before late 2025 sit directly under /news/.
+      {"url": "https://www.stern.nyu.edu/experience-stern/news/press-releases",
+       "article_pattern": r"https://www\.stern\.nyu\.edu/experience-stern/news/(?:press-releases/)?[^/?]+",
+       "card": ".news-teaser",
+       "date": "time"},
+    ],
     "validators": [r"/news/\d{4}/\d{2}/\d{2}/"],
     "selectors": {},  # site-specific main content selectors if needed
     "pse_sites": ["nyunews.com", "nyu.edu"],

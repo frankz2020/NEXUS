@@ -18,6 +18,8 @@ from ..core import config
 logger = logging.getLogger('article_handler')
 
 MIN_ARTICLE_WORDS = 80
+# Washington Square News briefs run shorter than that; its photo posts only have a caption.
+MIN_WSN_BODY_WORDS = 30
 
 # Matches whole class/id tokens (or dash/underscore-delimited parts of them) that mark
 # non-article chrome. Substring matching is not safe here: '[class*="ad"]' also hits
@@ -166,13 +168,34 @@ def _extract_ubyssey_live_updates(soup: BeautifulSoup) -> str | None:
     return None
 
 
-def fetch_and_extract_text(url: str, _browser_retry: bool = False) -> str | None:
+def read_discovered_article(article: dict[str, str]) -> str | None:
+    """Reuse NYU's body check, including an unsuccessful probe, without global state."""
+    if "_prefetched_text" in article:
+        return article.pop("_prefetched_text") or None
+    return fetch_and_extract_text(article["url"])
+
+
+def verify_discovered_article(school: dict[str, str], article: dict[str, str], article_text: str) -> dict | None:
+    """Verify a discovered article, trusting the listing's date for official NYU school pages."""
+    results = verify_article_with_gemini(school, article_text, article["url"], article.get("url_date", "N/A"))
+    if results and article.get("source_method") == "school_news_scan" and article.get("url_date"):
+        # Discovery already checked this date against the range. The model only sees the text,
+        # where the date of the event being reported often comes before the publication date.
+        results["publication_date_str"] = article["url_date"]
+        results["is_recent"] = "Within range (from school news listing)"
+        results["is_within_range"] = True
+    return results
+
+
+def fetch_and_extract_text(url: str, _browser_retry: bool = False, *, raise_on_failure: bool = False) -> str | None:
     """
     Fetches content from a URL and extracts clean textual content.
 
     If the plain HTTP fetch yields a thin page (fewer than MIN_ARTICLE_WORDS words),
     the page is fetched once more through the browser fallback in case the body is
     rendered client-side.
+
+    Failed requests return None, or raise if raise_on_failure is set (except a plain 404).
     """
     requested_url = url
     logger.info(f"[FETCH] Starting fetch for URL: {url}")
@@ -213,11 +236,24 @@ def fetch_and_extract_text(url: str, _browser_retry: bool = False) -> str | None
         
         # --- Domain-specific extraction: The Student News (avoid hidden trending preview article) ---
         article_body = None
+        wsn_body = None
         try:
             from urllib.parse import urlparse
             domain = urlparse(url).netloc
         except Exception:
             domain = ''
+
+        if domain in ('nyunews.com', 'www.nyunews.com'):
+            # Take the longest match, since one can be empty or just a caption. If none holds a
+            # story, the generic extraction below still gets a chance.
+            wsn_body = max(
+                soup.select('.sno-story-body-content'),
+                key=lambda element: len(_extract_text_from_container(element).split()),
+                default=None,
+            )
+            if wsn_body is not None and len(_extract_text_from_container(wsn_body).split()) < MIN_WSN_BODY_WORDS:
+                wsn_body = None
+            article_body = wsn_body
 
         if 'thestudentnews.co.uk' in domain:
             # Prefer the real article content container inside the primary content area
@@ -354,6 +390,11 @@ def fetch_and_extract_text(url: str, _browser_retry: bool = False) -> str | None
             article_body = soup.body
 
         text_content = _extract_text_from_container(article_body) if article_body else ""
+        # Outside WSN's own story element, only real paragraphs count: not menus or link lists.
+        has_wsn_story = wsn_body is not None or (
+            article_body is not None and article_body is not soup.body
+            and _paragraph_word_count(article_body) >= MIN_ARTICLE_WORDS
+        )
         
         if not text_content.strip():
              print(f"Info: No significant text content from primary containers of {url}. Trying full soup minus known non-content tags.")
@@ -372,9 +413,19 @@ def fetch_and_extract_text(url: str, _browser_retry: bool = False) -> str | None
         ):
             logger.info(f"[FETCH] Thin content ({len(cleaned_text.split())} words) from {url}; retrying with browser rendering")
             print(f"Info: Only {len(cleaned_text.split())} words extracted from {url}; retrying with browser rendering.")
-            browser_text = fetch_and_extract_text(requested_url, _browser_retry=True)
+            browser_text = fetch_and_extract_text(requested_url, _browser_retry=True, raise_on_failure=raise_on_failure)
             if browser_text and len(browser_text.split()) > len(cleaned_text.split()):
                 return browser_text
+
+        # The Google redirect can contain just the words "Google News" even when
+        # the publisher failed to load. Never summarize the intermediary page.
+        if domain == 'news.google.com':
+            logger.warning("[FETCH] No publisher article after Google News redirect")
+            return None
+
+        if domain in ('nyunews.com', 'www.nyunews.com') and not has_wsn_story:
+            logger.warning("[FETCH] Missing or incomplete Washington Square News article body")
+            return None
 
         if not cleaned_text.strip():
             logger.warning(f"[FETCH] No significant text content extracted from {url}")
@@ -390,14 +441,20 @@ def fetch_and_extract_text(url: str, _browser_retry: bool = False) -> str | None
         fetch_elapsed = time.time() - fetch_start
         logger.error(f"[FETCH] Timeout after {fetch_elapsed:.2f}s for URL {url}")
         print(f"Error: Timeout while fetching URL {url}")
+        if raise_on_failure:
+            raise
     except requests.exceptions.HTTPError as e:
         fetch_elapsed = time.time() - fetch_start
         logger.error(f"[FETCH] HTTP error {e.response.status_code} after {fetch_elapsed:.2f}s for URL {url}")
+        if raise_on_failure and e.response.status_code != 404:
+            raise
         print(f"Error: HTTP error {e.response.status_code} while fetching URL {url}")
     except requests.exceptions.RequestException as e:
         fetch_elapsed = time.time() - fetch_start
         logger.error(f"[FETCH] Request error after {fetch_elapsed:.2f}s for URL {url}: {e}")
         print(f"Error: Could not fetch URL {url}. Details: {str(e)}")
+        if raise_on_failure:
+            raise
     except Exception as e:
         fetch_elapsed = time.time() - fetch_start
         logger.error(f"[FETCH] Unexpected error after {fetch_elapsed:.2f}s for URL {url}: {e}")

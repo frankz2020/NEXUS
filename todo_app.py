@@ -241,13 +241,15 @@ def run_news_bot_async(school_id, start_date_str, end_date_str, max_reports):
             
             logger.info("[DISCOVERY] Starting article discovery...")
             discovery_start_time = time.time()
-            discovered_articles = search_client.find_relevant_articles(chosen_school)
+            notices = []
+            discovered_articles = search_client.find_relevant_articles(chosen_school, notices)
+            notice_suffix = "".join(f" ⚠️ {notice}" for notice in notices)
             discovery_elapsed = time.time() - discovery_start_time
             logger.info(f"[DISCOVERY] Discovery completed in {discovery_elapsed:.2f}s")
         
             if not discovered_articles:
                 logger.warning("[DISCOVERY] No articles discovered from any source")
-                send_progress("ℹ️ No articles discovered. Job completed.", 100)
+                send_progress(f"ℹ️ No articles discovered. Job completed.{notice_suffix}", 100)
                 current_job_status['running'] = False
                 return
             
@@ -303,7 +305,7 @@ def run_news_bot_async(school_id, start_date_str, end_date_str, max_reports):
                 # Fetch and extract text
                 logger.info(f"[ARTICLE {i+1}] Fetching and extracting text...")
                 fetch_start = time.time()
-                article_text = article_handler.fetch_and_extract_text(article_url)
+                article_text = article_handler.read_discovered_article(article_info)
                 fetch_elapsed = time.time() - fetch_start
                 
                 if not article_text:
@@ -314,9 +316,7 @@ def run_news_bot_async(school_id, start_date_str, end_date_str, max_reports):
                 # Verify article
                 logger.info(f"[ARTICLE {i+1}] Verifying article with AI...")
                 verify_start = time.time()
-                verification_results = article_handler.verify_article_with_gemini(
-                    chosen_school, article_text, article_url, article_date
-                )
+                verification_results = article_handler.verify_discovered_article(chosen_school, article_info, article_text)
                 verify_elapsed = time.time() - verify_start
                 
                 if not verification_results:
@@ -335,7 +335,8 @@ def run_news_bot_async(school_id, start_date_str, end_date_str, max_reports):
                 if not is_within_date_range:
                     is_within_date_range = "Within range" in verification_results.get("is_recent", "") or "Recent" in verification_results.get("is_recent", "")
                 
-                allow_events = bool(chosen_school.get("include_event_announcements"))
+                # Official school pages publish their news as announcements, so accept those too.
+                allow_events = bool(chosen_school.get("include_event_announcements")) or source_method == "school_news_scan"
                 article_type = verification_results.get("article_type_assessment")
                 allow_opinion = bool(chosen_school.get("include_opinion_blog"))
                 
@@ -460,9 +461,9 @@ def run_news_bot_async(school_id, start_date_str, end_date_str, max_reports):
             # Send completion message BEFORE setting running=False
             # This ensures the SSE stream gets the message before detecting job end
             if final_news_reports:
-                send_progress(f"🎉 Complete! Generated {len(final_news_reports)} news reports", 100)
+                send_progress(f"🎉 Complete! Generated {len(final_news_reports)} news reports{notice_suffix}", 100)
             else:
-                send_progress("ℹ️ No suitable articles found for reporting", 100)
+                send_progress(f"ℹ️ No suitable articles found for reporting{notice_suffix}", 100)
             
             # Give SSE time to process the message
             time.sleep(0.5)

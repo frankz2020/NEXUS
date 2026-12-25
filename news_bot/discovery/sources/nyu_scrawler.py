@@ -3,13 +3,23 @@ import json # For potential direct JSON parsing if needed, though client library
 from datetime import date, timedelta, datetime
 from googleapiclient.discovery import build # For Google Custom Search API
 from ...core import config, school_config
-from ...discovery.date_extractor import extract_date_from_url
+from ...discovery.date_extractor import extract_date_from_url, extract_ymd_from_text
 from ...utils import http_fetcher
 import requests # For fetching category pages
 from bs4 import BeautifulSoup # For parsing category pages
-from urllib.parse import urljoin # For resolving relative URLs
+from urllib.parse import urldefrag, urljoin, urlsplit
 import re # For regular expressions
 
+
+
+def _is_wsn_story(url: str) -> bool:
+    # The News listing includes both /news/ and /nyunews/ stories.
+    parsed = urlsplit(url)
+    return (
+        parsed.scheme in ("http", "https")
+        and parsed.hostname in ("nyunews.com", "www.nyunews.com")
+        and bool(re.search(r'/(?:news|nyunews|new)/\d{4}/\d{2}/\d{2}/[^/]+|/\d{4}/\d{2}/\d{2}/\w+/', parsed.path))
+    )
 
 
 def nyu_scan_archive_pages_for_date_range() -> list[dict[str, str]]:
@@ -86,8 +96,7 @@ def nyu_scan_archive_pages_for_date_range() -> list[dict[str, str]]:
                     
                     # Check for news article patterns
                     if "nyunews.com" in absolute_url:
-                        if re.search(r'/news/\d{4}/\d{2}/\d{2}/', absolute_url) or \
-                           re.search(r'/\d{4}/\d{2}/\d{2}/\w+/', absolute_url):
+                        if _is_wsn_story(absolute_url):
                             article_links.append((link, absolute_url))
                     elif re.search(r'/\d{4}/\d{2}/\d{2}/', absolute_url) or re.search(r'news/\d{4}/\d{2}/', absolute_url):
                         article_links.append((link, absolute_url))
@@ -136,7 +145,7 @@ def nyu_scan_archive_pages_for_date_range() -> list[dict[str, str]]:
     print(f"Found {len(found_articles)} articles from archive pages")
     return found_articles
 
-def nyu_scan_category_pages_for_links() -> list[dict[str, str]]:
+def nyu_scan_category_pages_for_links(errors: list[str] | None = None) -> list[dict[str, str]]:
     """
     Scans configured category pages for direct links to articles.
     Attempts to scan multiple pages to find articles within the configured date range.
@@ -156,6 +165,7 @@ def nyu_scan_category_pages_for_links() -> list[dict[str, str]]:
     for page_url in config.CATEGORY_PAGES_TO_SCAN:
         # Try to scan multiple pages if the site supports pagination
         max_pages = config.MAX_CATEGORY_PAGES_TO_SCAN  # Use config value
+        failed_pages = 0
         for page_num in range(1, max_pages + 1):
             # Construct paginated URL (common patterns)
             if page_num == 1:
@@ -225,17 +235,24 @@ def nyu_scan_category_pages_for_links() -> list[dict[str, str]]:
                 
                 if not candidate_links:
                     print(f"  Info: No candidate article links found on page {page_num}.")
-                    continue
+                    if errors is not None and page_num == 1:
+                        errors.append("no article links on the news page")
+                    break
 
                 print(f"  Found {len(candidate_links)} candidate links on page {page_num}")
 
                 articles_found_on_page = 0
+                newer_articles_on_page = 0
                 filtered_count = {"no_title": 0, "duplicate": 0, "wrong_domain": 0, "bad_pattern": 0, "out_of_range": 0}
                 
                 for link_tag in candidate_links:
                     raw_url = link_tag['href']
                     title = link_tag.get_text(strip=True)
-                    absolute_url = urljoin(current_page_url, raw_url)
+                    try:
+                        absolute_url = urljoin(current_page_url, raw_url)
+                    except ValueError:  # malformed href
+                        filtered_count["bad_pattern"] += 1
+                        continue
 
                     if not title:
                         filtered_count["no_title"] += 1
@@ -269,8 +286,7 @@ def nyu_scan_category_pages_for_links() -> list[dict[str, str]]:
                     # Check for NYU news patterns
                     if "nyunews.com" in absolute_url:
                         # Valid patterns: /news/YYYY/MM/DD/title or /YYYY/MM/DD/section/title
-                        if re.search(r'/(news|new)/\d{4}/\d{2}/\d{2}/', absolute_url) or \
-                           re.search(r'/\d{4}/\d{2}/\d{2}/\w+/', absolute_url):
+                        if _is_wsn_story(absolute_url):
                             is_valid_article = True
                     elif "nyu.edu" in absolute_url:
                         # NYU.edu news patterns
@@ -293,11 +309,11 @@ def nyu_scan_category_pages_for_links() -> list[dict[str, str]]:
                     if url_date:
                         try:
                             article_date = datetime.strptime(url_date, "%Y-%m-%d").date()
-                            if article_date < start_date:
-                                # Continue scanning but don't break - older articles might be mixed
-                                pass
-                            elif article_date > end_date:
+                            if not start_date <= article_date <= end_date:
                                 filtered_count["out_of_range"] += 1
+                                processed_urls.add(absolute_url)
+                                if article_date > end_date:
+                                    newer_articles_on_page += 1
                                 continue
                             else:
                                 print(f"    ✓ Found article in target range: '{title[:50]}...' ({url_date})")
@@ -326,27 +342,187 @@ def nyu_scan_category_pages_for_links() -> list[dict[str, str]]:
                           f"wrong_domain={filtered_count['wrong_domain']}, bad_pattern={filtered_count['bad_pattern']}, " +
                           f"out_of_range={filtered_count['out_of_range']}")
                 
-                # If we've found enough articles or no articles on this page, stop pagination
-                if len(found_articles) >= config.MAX_SEARCH_RESULTS_TO_PROCESS * 3 or articles_found_on_page == 0:
+                # Stop once we have enough articles or a page adds nothing. A page of articles newer
+                # than the range means the range is still further back, so keep going.
+                if len(found_articles) >= config.MAX_SEARCH_RESULTS_TO_PROCESS * 3 or \
+                   (articles_found_on_page == 0 and newer_articles_on_page == 0):
                     break
                     
-            except requests.exceptions.HTTPError as e_req:
-                if e_req.response is not None and e_req.response.status_code == 404 and page_num > 1:
-                    print(f"  Page {page_num} not found, stopping pagination.")
+            except Exception as exc:
+                status = getattr(getattr(exc, 'response', None), 'status_code', None)
+                if status == 404 and page_num > 1:
                     break
-                print(f"Error fetching category page {current_page_url}: {e_req}")
-                if page_num == 1:
-                    break  # If first page fails, don't try pagination
-            except requests.exceptions.RequestException as e_req:
-                print(f"Error fetching category page {current_page_url}: {e_req}")
-                if page_num == 1:
-                    break  # If first page fails, don't try pagination
-            except Exception as e_general:
-                print(f"Error processing category page {current_page_url}: {e_general}")
+                print(f"Error reading category page {current_page_url}: {exc}")
+                if errors is not None:
+                    errors.append(f"HTTP {status}" if status else type(exc).__name__)
+                # Skip one bad page, but don't wait on a site that keeps failing.
+                failed_pages += 1
+                if page_num == 1 or failed_pages == 2:
+                    break
     
     print(f"Found {len(found_articles)} unique potential articles from category page scans.")
     
     # Sort articles by date if available (newest first for consistency)
     found_articles.sort(key=lambda x: x.get('url_date') or '9999-99-99', reverse=True)
     
+    return found_articles
+
+
+def _article_link_in_card(card, page_url: str, source: dict) -> tuple[str | None, dict[str, str]]:
+    """Returns the card's article URL (None if it has none) and all its links as {URL: longest link text}."""
+    links: dict[str, str] = {}
+    for link in card.find_all('a', href=True):
+        try:
+            url = urldefrag(urljoin(page_url, link['href'].strip()))[0].rstrip('/')
+        except ValueError:  # malformed href
+            continue
+        text = re.sub(r'^Read more about\s+', '', link.get_text(' ', strip=True))
+        if len(text) >= len(links.get(url, '')):
+            links[url] = text
+    return next((url for url in links if re.fullmatch(source['article_pattern'], url)), None), links
+
+
+def _collect_listing_cards(soup: BeautifulSoup, page_url: str, source: dict) -> list[dict]:
+    """
+    Returns the dated cards on a school news listing as {"key", "url", "title", "url_date"}.
+
+    Works outward from each date to the card around it, so a date always belongs to its own
+    card and dates inside headlines or teasers are never mistaken for it. "url" is None for
+    cards that aren't articles we want (other sites, media mentions); they are still returned
+    because their dates show how far back the page goes.
+    """
+    cards = []
+    for date_element in soup.select(source['date']):
+        card = date_element.css.closest(source['card'])
+        if card is None:
+            continue
+
+        article_url, links = _article_link_in_card(card, page_url, source)
+        if not links:
+            continue
+        if source.get('skip') and card.select_one(source['skip']):
+            article_url = None
+        cards.append({
+            "key": article_url or next(iter(links)),
+            "url": article_url,
+            "title": links.get(article_url, ''),
+            "url_date": extract_ymd_from_text(date_element.get_text(' ', strip=True)),
+        })
+    return cards
+
+
+def _collect_featured_cards(soup: BeautifulSoup, page_url: str, source: dict, listed: set[str]) -> tuple[list[dict], bool]:
+    """
+    Returns pinned stories that the dated listing leaves out, with the date from their own
+    pages, and whether all of those pages could be read.
+    """
+    cards = []
+    all_read = True
+    for card in soup.select(source['featured']) if source.get('featured') else []:
+        article_url, links = _article_link_in_card(card, page_url, source)
+        if not article_url or article_url in listed:
+            continue
+        try:
+            fetched_page = http_fetcher.fetch_page(article_url, timeout=config.URL_FETCH_TIMEOUT)
+            date_element = BeautifulSoup(fetched_page.content, 'html.parser').select_one(source['featured_date'])
+        except Exception as e:
+            print(f"  Error reading featured story {article_url}: {e}")
+            all_read = False
+            continue
+        date_text = date_element.get_text(' ', strip=True) if date_element else ''
+        url_date = extract_ymd_from_text(re.sub(r'^Posted\s+', '', date_text))
+        if not url_date:
+            print(f"  Warning: no date found on featured story {article_url}")
+            all_read = False
+        cards.append({"key": article_url, "url": article_url, "title": links[article_url], "url_date": url_date})
+    return cards, all_read
+
+
+def _scan_school_news_source(
+    source: dict, start_date: date, end_date: date, incomplete: list[str] | None = None
+) -> list[dict[str, str]]:
+    """
+    Pages back through one school's listing until it is older than the date range.
+    Adds the site's hostname to `incomplete` if the listing could not be read in full.
+    """
+    found_articles = []
+    seen_keys = set()
+    failed_pages = 0
+    fully_read = True
+    max_pages = config.MAX_CATEGORY_PAGES_TO_SCAN
+
+    for page_num in range(max_pages):
+        # These sites all number listing pages from 0.
+        page_url = source['url'] if page_num == 0 else f"{source['url']}?page={page_num}"
+        try:
+            fetched_page = http_fetcher.fetch_page(page_url, timeout=config.URL_FETCH_TIMEOUT)
+            soup = BeautifulSoup(fetched_page.content, 'html.parser')
+            cards = _collect_listing_cards(soup, fetched_page.url, source)
+        except Exception as e:
+            if page_num > 0 and getattr(getattr(e, 'response', None), 'status_code', None) == 404:
+                break  # past the last page
+            print(f"  Error reading school news page {page_url}: {e}")
+            fully_read = False
+            # Skip one bad page, but don't wait on a site that keeps failing.
+            failed_pages += 1
+            if page_num == 0 or failed_pages == 2:
+                break
+            continue
+
+        if page_num == 0 and not any(card["url_date"] for card in cards):
+            print(f"  Warning: no dated articles on {page_url}; its layout may have changed")
+            fully_read = False
+            break
+
+        # Some cards are repeated on every page, so only new ones say where the listing is.
+        new_cards = [card for card in cards if card["key"] not in seen_keys]
+        seen_keys.update(card["key"] for card in new_cards)
+        new_dates = [card["url_date"] for card in new_cards if card["url_date"]]
+        if not new_dates:
+            break
+
+        # Added after new_dates: pinned stories don't say how far back the listing goes.
+        if page_num == 0:
+            featured_cards, featured_read = _collect_featured_cards(soup, fetched_page.url, source, seen_keys)
+            seen_keys.update(card["key"] for card in featured_cards)
+            new_cards += featured_cards
+            fully_read = fully_read and featured_read
+
+        for card in new_cards:
+            if (
+                card["url"] and card["title"] and card["url_date"]
+                and start_date.isoformat() <= card["url_date"] <= end_date.isoformat()
+            ):
+                found_articles.append({
+                    "title": card["title"],
+                    "url": card["url"],
+                    "snippet": card["title"],
+                    "url_date": card["url_date"],
+                })
+
+        if max(new_dates) < start_date.isoformat():
+            break
+    else:
+        print(f"  Warning: stopped after {max_pages} pages of {source['url']}; older articles may be missing")
+        fully_read = False
+
+    if not fully_read and incomplete is not None:
+        incomplete.append(urlsplit(source['url']).hostname)
+    print(f"  {source['url']}: {len(found_articles)} articles in range")
+    return found_articles
+
+
+def nyu_scan_school_news_pages_for_date_range(incomplete: list[str] | None = None) -> list[dict[str, str]]:
+    """
+    Scans the official news pages of individual NYU schools for articles in the date range.
+    Hostnames of sites that could not be read in full are added to `incomplete`.
+    """
+    start_date, end_date = config.get_news_date_range()
+    print(f"\n--- Scanning NYU School News Pages for {start_date} to {end_date} ---")
+
+    found_articles = []
+    for source in school_config.SCHOOL_PROFILES['nyu'].get('school_news_pages', []):
+        found_articles.extend(_scan_school_news_source(source, start_date, end_date, incomplete))
+
+    print(f"Found {len(found_articles)} articles from NYU school news pages")
     return found_articles

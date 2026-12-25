@@ -646,14 +646,17 @@ def worker_full_pipeline(task_id: str, school_code: str):
             mapped_pct = 5 + int(pct * 0.55)
             update_task(task_id, progress=mapped_pct, message=f"[Discovery] {msg}")
         
-        json_path, reports = run_news_bot_for_school(school_profile, orchestrator_progress)
+        notices = []
+        json_path, reports = run_news_bot_for_school(school_profile, orchestrator_progress, notices)
+        notice_suffix = "".join(f" {notice}" for notice in notices)
         
         if not reports:
             update_task(task_id, status="completed", progress=100, 
-                       message="No articles found", result={
+                       message=f"No reports generated.{notice_suffix}" if notices else "No articles found", result={
                            "school": school_name,
                            "article_count": 0,
-                           "docs": []
+                           "docs": [],
+                           "notices": notices
                        })
             return
         
@@ -716,11 +719,12 @@ def worker_full_pipeline(task_id: str, school_code: str):
             "article_count": len(reports),
             "docs_created": len(created_tasks),
             "json_path": json_path,
-            "created_tasks": created_tasks
+            "created_tasks": created_tasks,
+            "notices": notices
         }
         
         update_task(task_id, status="completed", progress=100,
-                   message=f"Pipeline completed: {len(created_tasks)} docs created",
+                   message=f"Pipeline completed: {len(created_tasks)} docs created" + (f".{notice_suffix}" if notices else ""),
                    result=result)
         
     except Exception as e:

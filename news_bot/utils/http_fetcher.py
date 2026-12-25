@@ -64,6 +64,14 @@ def _looks_like_block_page(text: str) -> bool:
     )
 
 
+def _is_challenge(page: FetchedPage) -> bool:
+    # AWS WAF returns either an empty 202 or an HTML challenge with a script.
+    return _looks_like_block_page(page.text) or (
+        page.status_code == 202
+        and (not page.content.strip() or "awswafcookiedomainlist" in page.text[:5000].lower())
+    )
+
+
 def _raise_http_error(url: str, status_code: int, content: bytes = b"") -> None:
     response = requests.Response()
     response.status_code = status_code
@@ -156,9 +164,7 @@ def fetch_page(
     if not force_browser:
         try:
             fetched_page = _requests_fetch(url, timeout=timeout, referer=referer)
-            # AWS WAF answers suspected bots with an empty 202 challenge instead of an error status.
-            is_waf_challenge = fetched_page.status_code == 202 and not fetched_page.content.strip()
-            is_block_page = is_waf_challenge or _looks_like_block_page(fetched_page.text)
+            is_block_page = _is_challenge(fetched_page)
             if fetched_page.status_code not in fallback_statuses and not is_block_page:
                 _raise_http_error(
                     fetched_page.url,
@@ -194,7 +200,7 @@ def fetch_page(
 
     try:
         fetched_page = _playwright_fetch(url, timeout=timeout, referer=referer)
-        if _looks_like_block_page(fetched_page.text):
+        if _is_challenge(fetched_page):
             _raise_http_error(fetched_page.url, 403, fetched_page.content)
         if fetched_page.status_code and fetched_page.status_code >= 400:
             _raise_http_error(fetched_page.url, fetched_page.status_code, fetched_page.content)

@@ -6,9 +6,14 @@ import time
 from datetime import date, timedelta, datetime
 from googleapiclient.discovery import build # For Google Custom Search API
 from ..core import config
+from ..processing import article_handler
 
 from .date_extractor import extract_date_from_url
-from .sources.nyu_scrawler import nyu_scan_archive_pages_for_date_range, nyu_scan_category_pages_for_links
+from .sources.nyu_scrawler import (
+    nyu_scan_archive_pages_for_date_range,
+    nyu_scan_category_pages_for_links,
+    nyu_scan_school_news_pages_for_date_range,
+)
 from .sources.emory_scrawler import emory_scan_archive_pages_for_date_range
 from .sources.ucd_scrawler import ucd_scan_category_pages_for_links
 from .sources.ubc_scrawler import ubc_scan_archive_pages_for_date_range
@@ -122,10 +127,39 @@ def find_articles_with_google_pse(school: dict[str, str]) -> list[dict[str, str]
     
     return found_articles_from_pse
 
-def find_relevant_articles(school: dict[str, str]) -> list[dict[str, str]]:
+def _nyunews_fetch_error(articles: list[dict[str, str]]) -> str | None:
+    """
+    Returns None once an article's text can be read, otherwise a short reason such as "HTTP 403".
+
+    A page that loads without a story (e.g. a photo post) says nothing about the rest, so keep
+    trying; only failed requests count towards giving up. Each result is kept on the article
+    for this run, so nothing is downloaded twice.
+    """
+    reason = "no readable article text"
+    failed_requests = 0
+    for article in articles[:10]:
+        url = article["url"]
+        article["_prefetched_text"] = ""
+        try:
+            text = article_handler.fetch_and_extract_text(url, raise_on_failure=True)
+            if text:
+                article["_prefetched_text"] = text
+                return None
+        except Exception as e:
+            status_code = getattr(getattr(e, "response", None), "status_code", None)
+            reason = f"HTTP {status_code}" if status_code else type(e).__name__
+            logger.warning(f"[DISCOVERY] Could not read {url}: {e}")
+            failed_requests += 1
+            if status_code == 429 or failed_requests == 3:
+                break
+    return reason
+
+
+def find_relevant_articles(school: dict[str, str], notices: list[str] | None = None) -> list[dict[str, str]]:
     """
     Main discovery function. Combines results from archive pages, category scans, and Google PSE.
     Filters articles to match the configured date range.
+    Messages the user should see about this run's sources are appended to `notices`.
     """
     logger.info("=" * 60)
     logger.info(f"[DISCOVERY] Starting article discovery for: {school.get('school_name', 'Unknown')}")
@@ -175,10 +209,11 @@ def find_relevant_articles(school: dict[str, str]) -> list[dict[str, str]]:
             all_discovered_articles.append(article)
             processed_urls.add(article["url"])
     
-    # Then scan category pages if we need more articles (NYU only)
+    # Report the actual category request, without launching another browser to repeat it.
+    category_errors = []
     if school['id'] == 1 and len(all_discovered_articles) < config.MAX_SEARCH_RESULTS_TO_PROCESS:
         print(f"Found {len(all_discovered_articles)} articles from archives, scanning category pages for more...")
-        articles_from_categories = nyu_scan_category_pages_for_links()
+        articles_from_categories = nyu_scan_category_pages_for_links(category_errors)
         for article in articles_from_categories:
             if article["url"] not in processed_urls:
                 article["source_method"] = "category_scan"
@@ -203,6 +238,58 @@ def find_relevant_articles(school: dict[str, str]) -> list[dict[str, str]]:
                         all_discovered_articles.append(article)
                         processed_urls.add(article["url"])
     
+    # nyunews.com is NYU's only student-news source, so when it yields nothing usable fall back
+    # to the schools' own news pages rather than publishing an empty week. Links without a valid
+    # date (e.g. /news/2026/20/26/) don't prevent the fallback, but they are still verified.
+    if school['id'] == 1:
+        dated_articles = sorted(
+            (article for article in all_discovered_articles if article.get("url_date")),
+            key=lambda article: article["url_date"],
+        )[:config.MAX_SEARCH_RESULTS_TO_PROCESS]
+        nyunews_error = _nyunews_fetch_error(dated_articles) if dated_articles else next(iter(category_errors), None)
+        if nyunews_error or not dated_articles:
+            logger.warning(f"[DISCOVERY] Falling back to NYU school news pages (nyunews.com: {nyunews_error or 'no dated articles'})")
+            incomplete_sites = []
+            school_articles = nyu_scan_school_news_pages_for_date_range(incomplete_sites)
+
+            # Don't requeue failed probes. Without dated articles nothing was probed, and what is
+            # left are undated links, whose date verification reads from the article text.
+            undated_articles = [] if dated_articles else all_discovered_articles
+            all_discovered_articles = list(undated_articles)
+            processed_urls = {article["url"] for article in undated_articles}
+            school_count = 0
+            for article in school_articles:
+                if article["url"] not in processed_urls:
+                    article["source_method"] = "school_news_scan"
+                    all_discovered_articles.append(article)
+                    processed_urls.add(article["url"])
+                    school_count += 1
+
+            if nyunews_error and undated_articles:
+                nyunews_status = f"Part of the nyunews.com article list could not be read ({nyunews_error})"
+            elif nyunews_error:
+                nyunews_status = f"nyunews.com could not be read ({nyunews_error})"
+            else:
+                nyunews_status = "nyunews.com had no dated articles in this date range"
+            if school_articles:
+                notice = f"{nyunews_status}. Using NYU school websites ({school_count} candidates)."
+            elif incomplete_sites:
+                notice = f"{nyunews_status}. No stories could be collected from NYU school websites either."
+            else:
+                notice = f"{nyunews_status}. No dated stories found on NYU school websites."
+            if incomplete_sites:
+                notice += f" Could not fully read: {', '.join(incomplete_sites)}."
+            if undated_articles:
+                notice += f" Also checking nyunews.com links without a valid date: {len(undated_articles)}."
+        elif category_errors:
+            notice = f"Part of the nyunews.com article list could not be read ({category_errors[0]}). Some stories may be missing."
+        else:
+            notice = None
+        if notice:
+            print(f"Notice: {notice}")
+            if notices is not None:
+                notices.append(notice)
+
     # Finally, try Google PSE if we still need more articles
     # if len(all_discovered_articles) < config.MAX_SEARCH_RESULTS_TO_PROCESS:
     #     print(f"Found {len(all_discovered_articles)} articles so far, trying Google PSE for more...")
@@ -215,11 +302,13 @@ def find_relevant_articles(school: dict[str, str]) -> list[dict[str, str]]:
 
     archive_count = len([a for a in all_discovered_articles if a.get('source_method') == 'archive_scan'])
     category_count = len([a for a in all_discovered_articles if a.get('source_method') == 'category_scan'])
+    school_news_count = len([a for a in all_discovered_articles if a.get('source_method') == 'school_news_scan'])
     pse_count = len([a for a in all_discovered_articles if a.get('source_method') == 'google_pse'])
     
     logger.info(f"[DISCOVERY] Total unique articles discovered: {len(all_discovered_articles)}")
     logger.info(f"[DISCOVERY]   - From archives: {archive_count}")
     logger.info(f"[DISCOVERY]   - From categories: {category_count}")
+    logger.info(f"[DISCOVERY]   - From NYU school news pages: {school_news_count}")
     logger.info(f"[DISCOVERY]   - From Google PSE: {pse_count}")
     
     print(f"\nTotal unique articles discovered from all sources: {len(all_discovered_articles)}")

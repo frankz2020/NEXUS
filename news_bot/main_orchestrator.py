@@ -13,7 +13,8 @@ from .localization import translator
 
 def run_news_bot_for_school(
     school_profile: dict,
-    progress_callback: Optional[Callable[[int, str], None]] = None
+    progress_callback: Optional[Callable[[int, str], None]] = None,
+    notices: Optional[List[str]] = None
 ) -> Tuple[Optional[str], List[Dict]]:
     """
     Web-callable version of news bot that accepts school as parameter.
@@ -21,6 +22,7 @@ def run_news_bot_for_school(
     Args:
         school_profile: School configuration dict from school_config.SCHOOL_PROFILES
         progress_callback: Optional callback function(progress_pct, message) for UI updates
+        notices: Optional list that receives messages the user should see about this run's sources
     
     Returns:
         Tuple of (output_filepath, reports_list)
@@ -40,6 +42,8 @@ def run_news_bot_for_school(
         config.validate_config()
     except ValueError as e_config:
         update_progress(0, f"Configuration Error: {e_config}")
+        if notices is not None:
+            notices.append("Configuration check failed. Check the server configuration before retrying.")
         return None, []
     
     # Get date range
@@ -48,7 +52,7 @@ def run_news_bot_for_school(
     
     # Step 1: Discover articles
     update_progress(10, "Discovering articles...")
-    discovered_articles = search_client.find_relevant_articles(school_profile)
+    discovered_articles = search_client.find_relevant_articles(school_profile, notices)
     
     if not discovered_articles:
         update_progress(100, "No articles discovered")
@@ -59,6 +63,8 @@ def run_news_bot_for_school(
     final_news_reports = []
     processed_urls = set()
     total_articles = len(discovered_articles)
+    readable_count = 0
+    suitable_count = 0
     
     # Steps 2-4: Process each article
     for i, article_info in enumerate(discovered_articles):
@@ -84,14 +90,13 @@ def run_news_bot_for_school(
         processed_urls.add(article_url)
         
         # Step 2a: Fetch and extract text
-        article_text = article_handler.fetch_and_extract_text(article_url)
+        article_text = article_handler.read_discovered_article(article_info)
         if not article_text:
             continue
+        readable_count += 1
         
         # Step 2b: Verify article
-        verification_results = article_handler.verify_article_with_gemini(
-            school_profile, article_text, article_url, article_date
-        )
+        verification_results = article_handler.verify_discovered_article(school_profile, article_info, article_text)
         if not verification_results:
             continue
         
@@ -101,7 +106,8 @@ def run_news_bot_for_school(
             is_within_date_range = "Within range" in verification_results.get("is_recent", "") or "Recent" in verification_results.get("is_recent", "")
         
         # Check article suitability
-        allow_events = bool(school_profile.get("include_event_announcements"))
+        # Official school pages publish their news as announcements, so accept those too.
+        allow_events = bool(school_profile.get("include_event_announcements")) or source_method == "school_news_scan"
         article_type = verification_results.get("article_type_assessment")
         allow_opinion = bool(school_profile.get("include_opinion_blog"))
         is_suitable_for_summary = (
@@ -116,6 +122,7 @@ def run_news_bot_for_school(
         
         if not is_suitable_for_summary:
             continue
+        suitable_count += 1
         
         # Step 3: Generate English summary
         english_summary = summarizer.generate_summary_with_gemini(
@@ -165,6 +172,13 @@ def run_news_bot_for_school(
         update_progress(95, f"Saved {len(final_news_reports)} reports")
     else:
         update_progress(95, "No reports generated")
+        if notices is not None and school_profile.get("id") == 1:
+            if not readable_count:
+                notices.append(f"Could not extract article text from any of the {total_articles} candidates.")
+            elif not suitable_count:
+                notices.append(f"Read {readable_count} articles. None passed verification and filtering.")
+            else:
+                notices.append(f"{suitable_count} articles passed verification. Summary or translation failed.")
     
     run_end_time = datetime.now()
     update_progress(100, f"Completed in {run_end_time - run_start_time}")
@@ -254,13 +268,13 @@ def run_news_bot():
         processed_urls.add(article_url)
 
         # Step 2a: Fetch and extract text
-        article_text = article_handler.fetch_and_extract_text(article_url)
+        article_text = article_handler.read_discovered_article(article_info)
         if not article_text:
             print(f"  Skipping: Failed to fetch or extract text.")
             continue
 
         # Step 2b: Verify article
-        verification_results = article_handler.verify_article_with_gemini(choosen_school, article_text, article_url, article_date)
+        verification_results = article_handler.verify_discovered_article(choosen_school, article_info, article_text)
         if not verification_results:
             print(f"  Skipping: Failed to get verification results.")
             continue
@@ -276,7 +290,8 @@ def run_news_bot():
         # Check if the article is suitable for summary
         # If the school allows event announcements like in UBC, then the article type can be Event/Announcement
         # Otherwise, the article type can only be News article
-        allow_events = bool(choosen_school.get("include_event_announcements"))
+        # Official school pages publish their news as announcements, so accept those too.
+        allow_events = bool(choosen_school.get("include_event_announcements")) or source_method == "school_news_scan"
         article_type = verification_results.get("article_type_assessment")
         allow_opinion = bool(choosen_school.get("include_opinion_blog"))
         is_suitable_for_summary = (
