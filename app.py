@@ -615,9 +615,9 @@ def worker_sources_image(task_id: str, school: str, urls: list):
         logger.error(f"Error in worker_sources_image: {e}\n{traceback.format_exc()}")
         update_task(task_id, error=str(e))
 
-def worker_full_pipeline(task_id: str, school_code: str):
+def worker_full_pipeline(task_id: str, school_code: str, holiday_mode: bool = False):
     """
-    Run the full news collection pipeline:
+    Run the full news collection pipeline (holiday mode: a few stories closely tied to the school):
     1. main_orchestrator: discover + process articles -> JSON
     2. coordinator: process reports -> individual Google Docs
     3. Create sub-tasks for each generated doc
@@ -646,7 +646,9 @@ def worker_full_pipeline(task_id: str, school_code: str):
             update_task(task_id, progress=mapped_pct, message=f"[Discovery] {msg}")
         
         notices = []
-        json_path, reports = run_news_bot_for_school(school_profile, orchestrator_progress, notices)
+        json_path, reports = run_news_bot_for_school(
+            school_profile, orchestrator_progress, notices, holiday_mode
+        )
         notice_suffix = "".join(f" {notice}" for notice in notices)
         
         if not reports:
@@ -1100,6 +1102,7 @@ def api_full_pipeline():
     """Run the full news collection pipeline for a school."""
     data = request.json
     school = data.get('school', '').lower()
+    holiday_mode = data.get('holiday_mode') is True
     
     # Import school_config to validate
     from news_bot.core import school_config
@@ -1113,15 +1116,17 @@ def api_full_pipeline():
     task_id = create_task("full_pipeline", {
         "school": school,
         "school_name": school_name,
+        "holiday_mode": holiday_mode,
         "user": current_user.username
     })
     log_user_activity(current_user.id, 'task_create', {
         'type': 'full_pipeline',
         'task_id': task_id,
-        'school': school
+        'school': school,
+        'holiday_mode': holiday_mode
     })
     
-    thread = threading.Thread(target=worker_full_pipeline, args=(task_id, school))
+    thread = threading.Thread(target=worker_full_pipeline, args=(task_id, school, holiday_mode))
     thread.daemon = True
     thread.start()
     

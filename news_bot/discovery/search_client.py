@@ -9,6 +9,7 @@ from ..core import config
 from ..processing import article_handler
 
 from .date_extractor import extract_date_from_url
+from .holiday_search import find_holiday_stories
 from .sources.nyu_scrawler import (
     nyu_scan_archive_pages_for_date_range,
     nyu_scan_category_pages_for_links,
@@ -155,11 +156,16 @@ def _nyunews_fetch_error(articles: list[dict[str, str]]) -> str | None:
     return reason
 
 
-def find_relevant_articles(school: dict[str, str], notices: list[str] | None = None) -> list[dict[str, str]]:
+def find_relevant_articles(
+    school: dict[str, str],
+    notices: list[str] | None = None,
+    holiday_mode: bool = False,
+) -> list[dict[str, str]]:
     """
     Main discovery function. Combines results from archive pages, category scans, and Google PSE.
     Filters articles to match the configured date range.
     Messages the user should see about this run's sources are appended to `notices`.
+    In holiday mode, returns a few stories chosen from these sources and a news search instead.
     """
     logger.info("=" * 60)
     logger.info(f"[DISCOVERY] Starting article discovery for: {school.get('school_name', 'Unknown')}")
@@ -334,6 +340,11 @@ def find_relevant_articles(school: dict[str, str], notices: list[str] | None = N
     # Verification doesn't check these dates again. Undated articles and estimated dates still need it.
     for article in all_discovered_articles:
         article["date_confirmed"] = sort_key(article)[0] == 0 and not article.get("date_is_estimate")
+
+    if holiday_mode:
+        # Only stories whose date is already certain; everything the search adds is checked too.
+        dated_articles = [article for article in all_discovered_articles if article["date_confirmed"]]
+        all_discovered_articles = find_holiday_stories(school, dated_articles, notices)
 
     # Show what we're returning
     limited_articles = all_discovered_articles[:config.MAX_SEARCH_RESULTS_TO_PROCESS]

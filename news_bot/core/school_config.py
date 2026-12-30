@@ -3,6 +3,7 @@ SCHOOL_PROFILES = {
     "id": 1,
     "school_name": "New York University (NYU)",
     "school_location": "New York",
+    "news_search": {"names": ["NYU", "New York University"], "country": "us"},  # holiday mode; first name is searched
     "domains": ["nyunews.com", "www.nyu.edu/news"],                    #  limit discoveries to allowed hostnames.
     "category_pages": ["https://nyunews.com/category/news/"],          #  Seed URLs for listing pages to crawl for article links.
     "archive_patterns": [
@@ -60,6 +61,7 @@ SCHOOL_PROFILES = {
     "id": 2,
     "school_name": "Emory University",
     "school_location": "Atlanta",
+    "news_search": {"names": ["Emory University", "Emory"], "country": "us"},  # holiday mode; first name is searched
     "domains": ["news.emory.edu", "www.emorywheel.com", "www.atlantamagazine.com", "atlantamagazine.com"],
     "category_pages": [
       # Monthly and root index are handled by emory_crawler; keep for completeness
@@ -91,6 +93,7 @@ SCHOOL_PROFILES = {
     "id": 3,
     "school_name": "University of California, Davis",
     "school_location": "Davis",
+    "news_search": {"names": ["UC Davis", "University of California, Davis"], "country": "us"},  # holiday mode; first name is searched
     "domains": ["www.ucdavis.edu", "ucdavis.edu", "leadership.ucdavis.edu", "theaggie.org"],
     "category_pages": [
       "https://www.ucdavis.edu/news/latest",
@@ -116,6 +119,7 @@ SCHOOL_PROFILES = {
     "id": 4,
     "school_name": "University of British Columbia",
     "school_location": "Vancouver",
+    "news_search": {"names": ["University of British Columbia", "UBC"], "country": "ca"},  # holiday mode; first name is searched
     "domains": ["news.ubc.ca", "ubctoday.ubc.ca", "ubyssey.ca"],
     "category_pages": [
       "https://ubctoday.ubc.ca/updates-news-and-stories",
@@ -138,6 +142,7 @@ SCHOOL_PROFILES = {
     "id": 5,
     "school_name": "University of Southern California",
     "school_location": "Los Angeles",
+    "news_search": {"names": ["University of Southern California", "USC"], "country": "us"},  # holiday mode; first name is searched
     "domains": ["news.usc.edu", "usc.edu", "www.uscannenbergmedia.com", "uscannenbergmedia.com"],
     "category_pages": ["https://www.uscannenbergmedia.com/pf/api/v3/content/fetch/story-feed-query"],
     "archive_patterns": [
@@ -156,6 +161,7 @@ SCHOOL_PROFILES = {
     "id": 6,
     "school_name": "University of Edinburgh",
     "school_location": "Edinburgh",
+    "news_search": {"names": ["University of Edinburgh", "Edinburgh University"], "country": "gb"},  # holiday mode; first name is searched
     "domains": [
       "www.ed.ac.uk",
       "ed.ac.uk",

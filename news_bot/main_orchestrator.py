@@ -14,7 +14,8 @@ from .localization import translator
 def run_news_bot_for_school(
     school_profile: dict,
     progress_callback: Optional[Callable[[int, str], None]] = None,
-    notices: Optional[List[str]] = None
+    notices: Optional[List[str]] = None,
+    holiday_mode: bool = False
 ) -> Tuple[Optional[str], List[Dict]]:
     """
     Web-callable version of news bot that accepts school as parameter.
@@ -23,6 +24,7 @@ def run_news_bot_for_school(
         school_profile: School configuration dict from school_config.SCHOOL_PROFILES
         progress_callback: Optional callback function(progress_pct, message) for UI updates
         notices: Optional list that receives messages the user should see about this run's sources
+        holiday_mode: Collect only a few stories closely tied to the school, also using a news search
     
     Returns:
         Tuple of (output_filepath, reports_list)
@@ -52,7 +54,7 @@ def run_news_bot_for_school(
     
     # Step 1: Discover articles
     update_progress(10, "Discovering articles...")
-    discovered_articles = search_client.find_relevant_articles(school_profile, notices)
+    discovered_articles = search_client.find_relevant_articles(school_profile, notices, holiday_mode)
     
     if not discovered_articles:
         update_progress(100, "No articles discovered")
@@ -106,8 +108,13 @@ def run_news_bot_for_school(
             is_within_date_range = "Within range" in verification_results.get("is_recent", "") or "Recent" in verification_results.get("is_recent", "")
         
         # Check article suitability
-        # Official school pages publish their news as announcements, so accept those too.
-        allow_events = bool(school_profile.get("include_event_announcements")) or source_method == "school_news_scan"
+        # Official school pages publish their news as announcements, so accept those too. In holiday
+        # mode every story was already chosen for students, who may want events as well.
+        allow_events = (
+            holiday_mode
+            or bool(school_profile.get("include_event_announcements"))
+            or source_method == "school_news_scan"
+        )
         article_type = verification_results.get("article_type_assessment")
         allow_opinion = bool(school_profile.get("include_opinion_blog"))
         is_suitable_for_summary = (

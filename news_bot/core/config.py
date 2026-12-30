@@ -30,6 +30,10 @@ OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY") # For PSE and Search
 CUSTOM_SEARCH_ENGINE_ID = os.getenv("CUSTOM_SEARCH_ENGINE_ID")
+
+# News search used by holiday mode (https://geekflare.com/api/). Without it, holiday mode only
+# chooses from the school's own sources.
+GEEKFLARE_API_KEY = (os.getenv("GEEKFLARE_API_KEY") or "").strip().strip("\"'")
 PERPLEXITY_API_KEY = os.getenv("PERPLEXITY_API_KEY")
 
 # Unified OpenRouter model settings.
@@ -222,6 +226,7 @@ URL_FETCH_TIMEOUT = int(os.getenv("URL_FETCH_TIMEOUT", "20")) # seconds
 # Output Configuration
 DEFAULT_OUTPUT_DIR = os.getenv("DEFAULT_OUTPUT_DIR", "news_reports")
 MAX_FINAL_REPORTS = int(os.getenv("MAX_FINAL_REPORTS", "20"))
+HOLIDAY_MAX_ARTICLES = int(os.getenv("HOLIDAY_MAX_ARTICLES", "5"))  # stories per school in holiday mode
 MAX_SEARCH_RESULTS_TO_PROCESS = int(os.getenv("MAX_SEARCH_RESULTS_TO_PROCESS", "120"))
 MAX_CATEGORY_PAGES_TO_SCAN = int(os.getenv("MAX_CATEGORY_PAGES_TO_SCAN", "20"))
 
