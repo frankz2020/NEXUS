@@ -1,9 +1,8 @@
 import re
-from datetime import datetime, date, timedelta
+from datetime import datetime, date
 from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
-from ...discovery.date_extractor import extract_date_from_url
 from ...core import config, school_config
 from ...utils import http_fetcher
 
@@ -32,72 +31,71 @@ def _month_iter(start_date: date, end_date: date):
             m = 1
             y += 1
 
+def _ubyssey_time_tag_date(element) -> str | None:
+    """Date of the first <time datetime="..."> inside a page element, as YYYY-MM-DD."""
+    time_tag = element.select_one("time[datetime]") if element else None
+    if not time_tag:
+        return None
+    try:
+        return datetime.fromisoformat(time_tag["datetime"].replace("Z", "+00:00")).date().isoformat()
+    except ValueError:
+        return None
+
+
+def _ubyssey_story_date(url: str) -> str | None:
+    """Featured stories carry no date on the news page, so read it from the story itself."""
+    try:
+        story = http_fetcher.fetch_page(url, timeout=config.URL_FETCH_TIMEOUT)
+        return _ubyssey_time_tag_date(BeautifulSoup(story.content, "html.parser").find("main"))
+    except Exception as e:
+        print(f"  Could not read the date of {url}: {e}")
+        return None
+
+
 def ubc_scan_ubyssey_pages_for_date_range() -> list[dict]:
-    school = school_config.SCHOOL_PROFILES['ubc']
     start_date, end_date = config.get_news_date_range()
     page_url = "https://ubyssey.ca/news/"
     print(f"\n--- Scanning Ubyssey Pages for {start_date} to {end_date} ---")
-    
+
     found_articles = []
     processed_urls = set()
-    
+
     try:
         fetched_page = http_fetcher.fetch_page(page_url, timeout=config.URL_FETCH_TIMEOUT)
         soup = BeautifulSoup(fetched_page.content, 'html.parser')
+        cards = soup.select('article.lr-story')
+        if not cards:
+            print(f"  No story cards on {page_url}; the page layout may have changed.")
 
-
-        for article in soup.find_all('article'):
-            headline = article.find('h3', class_='o-article__headline')
-            if not headline:
-                continue
-            title = headline.get_text(strip=True) or 'Untitled'
-            link = headline.find('a', href=True)
+        for card in cards:
+            link = card.select_one('h2 a[href], h3 a[href]')
             if not link:
                 continue
-            href = link['href']
-            abs_url = urljoin(page_url, href)
-            if 'ubyssey.ca/news/' not in abs_url:
+            abs_url = urljoin(page_url, link['href'])
+            if 'ubyssey.ca/news/' not in abs_url or abs_url in processed_urls:
                 continue
-            if abs_url in processed_urls:
-                continue
-             
-            url_date = article.get("time")
-            if url_date is None:
-                continue
-            if url_date.startswith('today'):
-                url_date = config.today().isoformat()
-            elif url_date.startswith('yesterday'):
-                url_date = (config.today() - timedelta(days=1)).isoformat()
-            else:
-                # format: Dec. 2, 2025 -> 2025-12-02
-                url_date = extract_date_from_url(url_date)
-                
-            
-            # Compare dates only after converting to a date object
-            try:
-                article_date = datetime.strptime(url_date, '%Y-%m-%d').date()
-                if article_date < start_date:
-                    break_signal = True                       
-                if article_date < start_date or article_date > end_date:
-                    print(start_date, url_date, end_date)
+            processed_urls.add(abs_url)
+
+            url_date = _ubyssey_time_tag_date(card) or _ubyssey_story_date(abs_url)
+            if url_date:
+                if not start_date <= date.fromisoformat(url_date) <= end_date:
                     continue
-            except ValueError:
-                # If parsing fails, keep the article without filtering by date
-                pass       
-            
+            elif config.NEWS_START_DATE:
+                continue
+
+            title = link.get_text(' ', strip=True) or 'Untitled'
+            summary = card.select_one('.lr-story__summary')
             found_articles.append({
                 'title': title,
                 'url': abs_url,
-                'snippet': title,
+                'snippet': summary.get_text(' ', strip=True) if summary else title,
                 'url_date': url_date
             })
-            processed_urls.add(abs_url)
-            
-    except requests.exceptions.RequestException as e:
-        print(f"  Error accessing UBC Ubyssey page {page_url}: {e}")
+
     except Exception as e:
         print(f"  Error processing UBC Ubyssey page {page_url}: {e}")
 
+    print(f"Ubyssey yielded {len(found_articles)} articles in range")
     return found_articles
 
 def ubc_scan_category_pages_for_date_range() -> list[dict]:

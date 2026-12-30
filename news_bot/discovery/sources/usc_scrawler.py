@@ -78,11 +78,11 @@ def usc_scan_annenberg_media_for_links() -> list[dict]:
                 "content_elements{display_date,headlines{basic},description{basic},type,"
                 "websites{uscannenberg{website_url}}},count,next"
             )
+            # No "d" (site version): an old one returns 404 after each site update.
             params = {
                 "query": json.dumps(query_obj, separators=(",", ":")),
                 "filter": filter_str,
                 "_website": "uscannenberg",
-                "d": "101",
             }
             fetched_page = http_fetcher.fetch_page(
                 f"{base_api}?{urlencode(params)}",

@@ -1,7 +1,9 @@
 """Offline checks for the NYU website workflow. No API keys or browser required."""
+import json
 from datetime import date, datetime, timezone
 from unittest import TestCase
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 
@@ -194,14 +196,52 @@ class NYUCollection(TestCase):
             def now(cls, tz=None):
                 moment = datetime(2026, 12, 25, 3, 24, tzinfo=timezone.utc)  # Dec 24, 10:24 pm in New York
                 return moment.astimezone(tz) if tz else moment.replace(tzinfo=None)
-        listing = "".join(f'<article time="{when}"><h3 class="o-article__headline"><a href="/news/{when}/">{when}</a></h3></article>'
-                          for when in ("today", "yesterday"))
-        self.fetch.side_effect = lambda url, **kw: page(url, listing)
         with patch.object(config, "NEWS_START_DATE", None), patch.object(config, "datetime", Clock):
             self.assertEqual(config.get_news_date_range(), (date(2026, 12, 18), date(2026, 12, 24)))
+
+    def test_ubyssey_news_page(self):
+        def card(slug, day=None):
+            time_tag = f'<time datetime="{day}">x</time>' if day else ""
+            return (f'<article class="lr-story"><div>{time_tag}<h2><a href="/news/{slug}/">{slug}</a></h2>'
+                    f'<p class="lr-story__summary">About {slug}</p></div></article>')
+        news = "https://ubyssey.ca/news/"
+        story = '<main><time datetime="{}T00:00:24.44-07:00">x</time><time datetime="2025-09-02">promo</time></main>'
+        pages = {
+            news: '<time datetime="2026-12-30">masthead</time>' + card("lead", "2026-12-15") + card("featured")
+                  + card("old-featured") + card("no-date") + card("blocked") + card("lead", "2026-12-15")
+                  + card("row", "2026-12-10") + card("too-old", "2026-12-09") + card("too-new", "2026-12-17"),
+            news + "featured/": story.format("2026-12-14"),
+            news + "old-featured/": story.format("2026-12-01"),
+            news + "no-date/": "<main>Story</main>",
+        }
+        def response(url, **kw):
+            if url not in pages:
+                http_fetcher._raise_http_error(url, 403)
+            return page(url, pages[url])
+        self.fetch.side_effect = response
+        dated = [("lead", "2026-12-15"), ("featured", "2026-12-14"), ("row", "2026-12-10")]
+        found = ubc_scrawler.ubc_scan_ubyssey_pages_for_date_range()
+        self.assertEqual([(a["title"], a["url_date"]) for a in found], dated)
+        self.assertEqual((found[0]["url"], found[0]["snippet"]), (news + "lead/", "About lead"))
+        # Without a fixed start date, undated stories are left for verification to decide.
+        with patch.object(config, "NEWS_START_DATE", None), \
+             patch.object(config, "today", return_value=date(2026, 12, 16)):
             found = ubc_scrawler.ubc_scan_ubyssey_pages_for_date_range()
         self.assertEqual([(a["title"], a["url_date"]) for a in found],
-                         [("today", "2026-12-24"), ("yesterday", "2026-12-23")])
+                         dated[:2] + [("no-date", None), ("blocked", None)] + dated[2:])
+
+    def test_annenberg_request_survives_site_updates(self):
+        def response(url, **kw):
+            if "d" in parse_qs(urlsplit(url).query):  # the site only knows its current version
+                http_fetcher._raise_http_error(url, 404)
+            return page(url, json.dumps({"content_elements": [
+                {"type": "story", "display_date": f"{day}T18:00:00Z", "headlines": {"basic": day},
+                 "websites": {"uscannenberg": {"website_url": f"/{day}/"}}}
+                for day in ("2026-12-15", "2026-12-09")]}))
+        self.fetch.side_effect = response
+        article, = usc_scrawler.usc_scan_annenberg_media_for_links()
+        self.assertEqual((article["url"], article["url_date"]),
+                         ("https://www.uscannenbergmedia.com/2026-12-15/", "2026-12-15"))
 
     def test_estimated_dates_are_marked(self):
         for when, estimated in (("3H ago", True), ("Dec 12, 2026", False)):
