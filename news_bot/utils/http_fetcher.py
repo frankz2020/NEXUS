@@ -1,5 +1,6 @@
 import logging
 import shutil
+import threading
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -7,6 +8,9 @@ import requests
 
 
 logger = logging.getLogger("http_fetcher")
+
+# Pages may be fetched from several threads, but each browser needs a few hundred MB of memory.
+_browser_slots = threading.BoundedSemaphore(2)
 
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -84,7 +88,7 @@ def _playwright_fetch(url: str, timeout: int, referer: str | None = None) -> Fet
     from playwright.sync_api import sync_playwright
 
     timeout_ms = timeout * 1000
-    with sync_playwright() as playwright:
+    with _browser_slots, sync_playwright() as playwright:
         launch_kwargs = {
             "headless": True,
             "timeout": timeout_ms,

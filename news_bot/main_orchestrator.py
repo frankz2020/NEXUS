@@ -67,12 +67,17 @@ def run_news_bot_for_school(
     total_articles = len(discovered_articles)
     readable_count = 0
     suitable_count = 0
+    tried_count = 0
     
     # Steps 2-4: Process each article
     for i, article_info in enumerate(discovered_articles):
         if len(final_news_reports) >= config.MAX_FINAL_REPORTS:
             update_progress(85, f"Reached max reports ({config.MAX_FINAL_REPORTS})")
             break
+        # Holiday mode adds research and sports only to reach a minimum, plus spares.
+        if len(final_news_reports) >= article_info.get("needed_below", config.MAX_FINAL_REPORTS):
+            break
+        tried_count += 1
         
         # Calculate progress: 15-85% for processing articles
         progress_pct = 15 + int((i / total_articles) * 70)
@@ -170,6 +175,11 @@ def run_news_bot_for_school(
             "processing_timestamp": datetime.now().isoformat()
         })
     
+    dropped_count = tried_count - len(final_news_reports)
+    if holiday_mode and dropped_count and notices is not None:
+        notices.append(f"{dropped_count} of the {tried_count} stories tried were dropped by the later checks "
+                       "(type, sensitive topics, summary or translation).")
+
     # Step 5: Save reports
     update_progress(90, "Saving reports to JSON...")
     saved_filepath = None

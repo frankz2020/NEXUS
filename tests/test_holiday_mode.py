@@ -1,5 +1,9 @@
 """Offline checks for holiday mode. No API keys or network required."""
 import json
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -32,7 +36,8 @@ class HolidayMode(TestCase):
         self.enterContext(patch.object(config, "RECENCY_THRESHOLD_DAYS", 7))
         self.enterContext(patch.object(config, "GEEKFLARE_API_KEY", "test-key"))
         self.enterContext(patch.object(config, "HOLIDAY_MAX_ARTICLES", 2))
-        self.enterContext(patch.object(holiday_search.time, "sleep"))
+        self.enterContext(patch.object(holiday_search, "FILL_UP_TO", 1))
+        self.sleep = self.enterContext(patch.object(holiday_search.time, "sleep"))
         self.post = self.enterContext(patch.object(holiday_search.requests, "post"))
         self.model = self.enterContext(patch.object(openrouter_client, "generate_content"))
         self.fetch = self.enterContext(patch.object(http_fetcher, "fetch_page", side_effect=self.page))
@@ -77,6 +82,34 @@ class HolidayMode(TestCase):
             self.assertEqual(self.published(f"<h1>Story</h1><p>By A. Writer, {shown}</p>"), date(2026, 12, 28), shown)
         self.assertIsNone(self.published("<h1>Story</h1><p>December 25, 2026</p>"))
 
+    def test_dates_that_are_not_the_publication_date(self):
+        for text in ("Last updated December 28, 2026", "Census checked December 28, 2026", "Page updated: Dec 28, 2026",
+                     "By A. Writer · updated on Monday, December 28, 2026", "First shown 8:30pm 28 Dec 2026",
+                     "Closed on Mon, Dec 28, 2026", "Source snapshot: 28 Dec 2026", "Last AIS update 28 Dec 2026"):
+            self.assertIsNone(self.published(f"<h1>Rankings</h1><p>{text}</p>"), text)
+        # The same words elsewhere are part of the story.
+        for before in ("<h1>NYU closes early</h1>", "<h1>What is due</h1>", "<h1>Story</h1><p>Campus Updates</p>",
+                       "<h1>Story</h1><p>Updated menus reviewed by A. Writer</p>"):
+            self.assertEqual(self.published(f"{before}<p>Dec 28, 2026</p>"), date(2026, 12, 28), before)
+
+    def test_first_visible_date_decides(self):
+        for old in ("NOVEMBER 6, 2026", "11/06/2026", "2026-11-06", "2026/11/06", "Nov 6 2026", "6th November 2026"):
+            self.assertIsNone(self.published(f"<h1>Old</h1><p>{old}</p><p>Related: December 28, 2026</p>"), old)
+        for hidden in ("<script>v='{}'</script>", "<style>/* {} */</style>", "<!-- {} -->"):
+            page = "<h1>Story</h1>" + hidden + "<p>{}</p>"
+            self.assertEqual(self.published(page.format("2025-01-01", "December 28, 2026")), date(2026, 12, 28))
+            self.assertIsNone(self.published(page.format("2026-12-28", "January 1, 2025")))
+
+    def test_declared_dates_in_other_formats(self):
+        def declared(value):
+            return self.published(f'<meta name="sailthru.date" content="{value}"><h1>Story</h1><p>December 28, 2026</p>')
+        for value in ("Tue, 29 Dec 2026 02:00:00 GMT", "2026-12-29 02:00:00 UTC", "2026/12/28", "1798509600",
+                      "Dec 28, 2026, 9:00 AM EST", "", "{{post_date format='c'}}"):
+            self.assertEqual(declared(value), date(2026, 12, 28), value)
+        for value in ("Fri, 06 Nov 2026 09:00:00 GMT", "2026-11-06 09:00:00 UTC", "2026/11/06", "1793955600",
+                      "Nov 6, 2026, 9:00 AM EST", "11/06/2026", "Week 45, 2026"):
+            self.assertIsNone(declared(value), value)
+
     # --- Search and selection ---
 
     def test_search_keeps_only_dated_stories_that_name_the_school(self):
@@ -84,7 +117,8 @@ class HolidayMode(TestCase):
             result(1), result(1), result(2, date=None), result(3, date="2026-12-20"),
             result(4, title="Georgia Tech news", snippet="Nothing else"), result(5, url="https://known.example/"),
         )
-        stories, failures = holiday_search._search_stories(EMORY, {"https://known.example/"})
+        stories, failures = holiday_search._search_stories(
+            EMORY, holiday_search.SEARCHES, {"https://known.example/"})
         self.assertEqual([story["url"] for story in stories], ["https://paper.example/1"])
         self.assertEqual(failures, [])
         self.assertEqual(self.post.call_count, len(holiday_search.SEARCHES))
@@ -102,6 +136,17 @@ class HolidayMode(TestCase):
         self.assertTrue(found[0]["date_confirmed"])
         self.assertIn("students said so", found[0]["_prefetched_text"])
         self.assertEqual(self.notices, ["Holiday mode: 1 candidates (0 from school sources, 1 from news search)."])
+
+    def test_other_outlets_are_tried_when_the_first_cannot_be_used(self):
+        same = [result(n, title=f"Emory University sunlight study finds more benefits | Outlet {n}") for n in range(1, 4)]
+        self.search_returns(*same, result(4))
+        self.html["https://paper.example/1"] = "<h1>No date</h1>" + BODY
+        self.html["https://paper.example/2"] = json_ld(**{"@type": "Article", "datePublished": "2026-12-28"}) + "<p>Teaser</p>"
+        self.model.side_effect = ["Picks: 1, 2", "Picks: 1"]
+        found, = holiday_search.find_holiday_stories(EMORY, [], self.notices)
+        self.assertEqual((found["url"], found["title"][-8:]), ("https://paper.example/3", "Outlet 3"))
+        self.assertIn("students said so", found["_prefetched_text"])
+        self.assertEqual(self.model.call_args_list[0].args[0].count("sunlight study"), 1)  # offered once
 
     def test_page_checks_for_search_results(self):
         dated = json_ld(**{"@type": "Article", "datePublished": "2026-12-28"})
@@ -129,13 +174,44 @@ class HolidayMode(TestCase):
         self.assertIn("Emory story 2 - (names the school 0 times)", final_prompt)
         self.assertIn("Emory story 1 - (names the school 40 times)", final_prompt)
 
-        self.model.side_effect = ["Picks: 1, 2, 3", "Picks: none"]
+        # Nothing is added when the model wants none of them, as research or sports either.
+        self.model.side_effect = ["Picks: 1, 2, 3", "Picks: none (story 3 is about Georgia Tech)", "**Picks:** [none]"]
         self.assertEqual(holiday_search.find_holiday_stories(EMORY, [], self.notices), [])
+
+    def test_research_and_sports_only_fill_a_gap(self):
+        self.search_returns(result(1), result(2), result(3), result(4), result(5))
+        self.html["https://paper.example/2"] = "<h1>No date</h1>" + BODY
+        with patch.object(holiday_search, "FILL_UP_TO", 3), patch.object(config, "HOLIDAY_MAX_ARTICLES", 5):
+            # Enough stories: no extra search, no extra questions to the model.
+            self.model.side_effect = ["Picks: 1, 3, 4", "Picks: 1, 2, 3"]
+            self.assertEqual(len(holiday_search.find_holiday_stories(EMORY, [], self.notices)), 3)
+            self.assertEqual(self.post.call_count, len(holiday_search.SEARCHES))
+            self.assertNotIn("research or sports", self.notices[0])
+
+            # One story: the rest is offered again, without the one picked or the unusable one (2),
+            # and marked as wanted only until there are three.
+            self.post.reset_mock()
+            self.model.reset_mock()
+            self.model.side_effect = ["Picks: 1, 2", "Picks: 1", "Picks: 1, 2, 3", "Picks: 3, 1, 2"]
+            found = holiday_search.find_holiday_stories(EMORY, [], self.notices)
+            self.assertEqual([story["url"][-1] for story in found], ["1", "5", "3", "4"])
+            self.assertEqual([story.get("needed_below") for story in found], [None, 3, 3, 3])
+            self.assertEqual(self.post.call_count, len(holiday_search.SEARCHES) + 1)
+            self.assertIn("study researchers", self.post.call_args.kwargs["json"]["query"])
+            fill_prompt = self.model.call_args_list[2].args[0]
+            self.assertIn("- Emory story 1\n", fill_prompt)
+            self.assertNotIn("Emory story 2", fill_prompt)
+            self.assertIn("3 of them are research or sports", self.notices[1])
+
+            # A useless answer about the extras keeps the main story.
+            self.model.side_effect = ["Picks: 1", "Picks: 1", "Sorry, no."]
+            found = holiday_search.find_holiday_stories(EMORY, [], self.notices)
+            self.assertEqual([story["url"][-1] for story in found], ["1"])
 
     def test_problems_are_reported(self):
         self.post.side_effect = requests.exceptions.ConnectionError
         self.assertEqual(holiday_search.find_holiday_stories(EMORY, [], self.notices), [])
-        self.assertIn("5 of 5 news searches failed (ConnectionError)", self.notices[0])
+        self.assertIn("6 of 6 news searches failed (ConnectionError)", self.notices[0])
         self.model.assert_not_called()
 
         self.post.side_effect = None
@@ -150,11 +226,73 @@ class HolidayMode(TestCase):
         self.post.assert_not_called()
         self.assertIn("GEEKFLARE_API_KEY is not set", self.notices[2])
 
-    def test_rate_limited_search_is_retried_once(self):
+    def test_rate_limited_search_is_retried(self):
         limited = Mock(status_code=429)
         limited.raise_for_status.side_effect = requests.exceptions.HTTPError
-        self.post.side_effect = [limited, Mock(status_code=201, json=lambda: {"data": [result(1)]})]
+        self.post.side_effect = [limited, limited, limited, Mock(status_code=201, json=lambda: {"data": [result(1)]})]
         self.assertEqual(len(holiday_search._search("q", "us", 7)), 1)
+        self.post.side_effect = [limited] * 9
+        with self.assertRaises(requests.exceptions.HTTPError):
+            holiday_search._search("q", "us", 7)
+        self.assertEqual(self.post.call_count, 8)
+
+    def test_searches_of_simultaneous_runs_keep_their_distance(self):
+        started, real_sleep = [], time.monotonic
+        self.sleep.side_effect = lambda seconds: threading.Event().wait(seconds)
+        self.post.side_effect = lambda *args, **kwargs: started.append(real_sleep()) or Mock(
+            status_code=201, json=lambda: {"data": []})
+        with patch.object(holiday_search, "SECONDS_BETWEEN_SEARCHES", 0.05), ThreadPoolExecutor(3) as pool:
+            list(pool.map(lambda _: holiday_search._search("q", "us", 7), range(4)))
+        self.assertGreater(max(started) - min(started), 0.12)
+
+    def test_only_two_browsers_run_at_once(self):
+        running, most = [], []
+
+        def start_browser():
+            running.append(1)
+            most.append(len(running))
+            threading.Event().wait(0.02)
+            running.pop()
+            raise RuntimeError("no browser in tests")
+
+        def fetch(_):
+            with self.assertRaisesRegex(RuntimeError, "no browser in tests"):
+                http_fetcher._playwright_fetch(STORY, timeout=1)
+
+        playwright = Mock(sync_playwright=start_browser)
+        with patch.dict(sys.modules, {"playwright": Mock(sync_api=playwright), "playwright.sync_api": playwright}), \
+             ThreadPoolExecutor(6) as pool:
+            list(pool.map(fetch, range(6)))
+        self.assertEqual((len(most), max(most)), (6, 2))
+
+    # --- After the choice ---
+
+    def test_spares_replace_stories_that_are_dropped_later(self):
+        def run(dropped, stories):
+            self.notices = []
+            verified = lambda school, article, text: {
+                "is_within_range": True, "is_relevant": "Relevant", "publication_date_str": "2026-12-28",
+                "article_type_assessment": "Opinion/Blog" if article["url"] in dropped else "News article"}
+            with patch.object(main_orchestrator.prompt_logger, "initialize_prompt_log"), \
+                 patch.object(config, "validate_config"), \
+                 patch.object(main_orchestrator.search_client, "find_relevant_articles", return_value=stories), \
+                 patch.object(main_orchestrator.article_handler, "read_discovered_article", return_value="text"), \
+                 patch.object(main_orchestrator.article_handler, "verify_discovered_article", side_effect=verified), \
+                 patch.object(main_orchestrator.summarizer, "generate_summary_with_gemini", return_value="Summary"), \
+                 patch.object(main_orchestrator.translator, "translate_and_restyle_to_chinese",
+                              return_value={"chinese_title": "标题", "refined_chinese_news_report": "正文"}), \
+                 patch.object(main_orchestrator.translator, "is_translation_usable", return_value=True), \
+                 patch.object(main_orchestrator.file_manager, "save_data_to_json", return_value="report.json"):
+                reports = main_orchestrator.run_news_bot_for_school(EMORY, None, self.notices, True)[1]
+            return [report["source_url"][-1] for report in reports]
+
+        stories = [{**result(1)}] + [{**result(number), "needed_below": 3} for number in range(2, 6)]
+        self.assertEqual(run([], stories), ["1", "2", "3"])
+        self.assertEqual(self.notices, [])
+        self.assertEqual(run(["https://paper.example/1", "https://paper.example/3"], stories), ["2", "4", "5"])
+        self.assertIn("2 of the 5 stories tried were dropped", self.notices[0])
+        # The main stories are never cut short.
+        self.assertEqual(run([], [result(number) for number in range(1, 6)]), ["1", "2", "3", "4", "5"])
 
     # --- The switch ---
 
