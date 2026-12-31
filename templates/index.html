@@ -1336,7 +1336,7 @@
                         <div class="form-group">
                             <label class="gdoc-image-toggle">
                                 <input type="checkbox" id="pipelineHoliday">
-                                <span>holiday mode (fewer stories, only what students at this school care about)</span>
+                                <span>Holiday mode (a curated selection of campus news)</span>
                             </label>
                         </div>
                         <div class="form-group">
@@ -1634,7 +1634,7 @@
             if (upper.includes('EMORY')) return 'EMORY';
             if (upper.includes('DAVIS') || upper.includes('UCD')) return 'UCD';
             if (upper.includes('BRITISH COLUMBIA') || upper.includes('UBC')) return 'UBC';
-            if (upper.includes('EDINBURGH')) return 'EDINBURGH';
+            if (upper.includes('EDIN')) return 'EDINBURGH';
             return null;
         }
         
@@ -1837,15 +1837,20 @@
                 
                 // School badge - prioritize school_code for unified matching
                 const school = task.result?.school_code || task.result?.school || task.params?.school || '';
-                const schoolLower = school.toLowerCase();
-                let schoolClass = 'default';
-                let schoolLabel = school.toUpperCase().substring(0, 4);
-                if (schoolLower.includes('nyu')) { schoolClass = 'nyu'; schoolLabel = 'NYU'; }
-                else if (schoolLower.includes('usc')) { schoolClass = 'usc'; schoolLabel = 'USC'; }
-                else if (schoolLower.includes('edin')) { schoolClass = 'edin'; schoolLabel = 'EDIN'; }
-                else if (schoolLower.includes('davis') || schoolLower.includes('ucd')) { schoolClass = 'ucd'; schoolLabel = 'UCD'; }
+                const schoolCode = getSchoolCode(school);
+                const schoolLabel = schoolCode === 'EDINBURGH' ? 'EDIN' : schoolCode || school.toUpperCase().substring(0, 4);
+                const schoolClass = schoolCode ? schoolLabel.toLowerCase() : 'default';
                 const schoolBadge = school ? `<span class="task-badge task-badge-school ${schoolClass}">${schoolLabel}</span>` : '';
                 
+                // Shown only when something is missing: stories that could not be saved, or no stories at all
+                const { article_count = 0, docs_created = 0 } = task.result || {};
+                let notices = [];
+                if (task.type === 'full_pipeline' && article_count > docs_created) {
+                    notices = [`${article_count - docs_created} of ${article_count} stories could not be saved to Google Docs.`];
+                } else if (!docs_created) {
+                    notices = task.result?.notices || [];
+                }
+
                 // Check if we have a Google Doc link
                 const hasGdoc = task.result && task.result.doc_link;
                 const hasMultiImages = task.type === 'gdoc_to_images' && task.status === 'completed' && task.result?.files?.length;
@@ -1882,7 +1887,7 @@
                             </div>
                             <span class="progress-text">${task.progress}%</span>
                         </div>
-                        ${task.result?.notices?.length ? `<div class="task-notice">${task.result.notices.map(taskText).join('<br>')}</div>` : ''}
+                        ${notices.length ? `<div class="task-notice">${notices.map(taskText).join('<br>')}</div>` : ''}
                         <div class="task-actions">
                             ${hasGdoc ? `<a class="task-btn gdoc" href="${task.result.doc_link}" target="_blank" onclick="event.stopPropagation()">Google Doc</a>` : ''}
                             ${hasMultiImages ? `<button class="task-btn" onclick="scrollToImagePreview('${task.id}'); event.stopPropagation();">Preview</button>` : ''}
