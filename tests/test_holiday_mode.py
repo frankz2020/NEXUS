@@ -135,7 +135,7 @@ class HolidayMode(TestCase):
         self.assertEqual([story["url"] for story in found], ["https://paper.example/1"])
         self.assertTrue(found[0]["date_confirmed"])
         self.assertIn("students said so", found[0]["_prefetched_text"])
-        self.assertEqual(self.notices, ["Vacation mode: 1 candidates (0 from school sources, 1 from news search)."])
+        self.assertEqual(self.notices, ["Off-Term Mode: 1 candidates (0 from school sources, 1 from news search)."])
 
     def test_other_outlets_are_tried_when_the_first_cannot_be_used(self):
         same = [result(n, title=f"Emory University sunlight study finds more benefits | Outlet {n}") for n in range(1, 4)]
