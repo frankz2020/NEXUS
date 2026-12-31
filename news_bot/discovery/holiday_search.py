@@ -1,5 +1,5 @@
 """
-Holiday mode ("Preliminary mode" on the page), switched on by the user for a run: a few stories closely tied to the school,
+Holiday mode ("Vacation mode" on the page), switched on by the user for a run: a few stories closely tied to the school,
 chosen from its own sources plus a news search that isn't limited to any outlet.
 """
 import json
@@ -395,10 +395,10 @@ def find_holiday_stories(school: dict, school_stories: list[dict], notices: list
         picks += extra
 
     if main_choice_failed:
-        notice = "Preliminary mode: stories could not be selected."
+        notice = "Vacation mode: stories could not be selected."
     else:
         searched = sum(story["source_method"] == "holiday_search" for story in picks)
-        notice = (f"Preliminary mode: {len(picks)} candidates ({len(picks) - searched} from school sources, "
+        notice = (f"Vacation mode: {len(picks)} candidates ({len(picks) - searched} from school sources, "
                   f"{searched} from news search).")
         if extra:
             notice += (f" {len(extra)} of them are research or sports, because little else was found; "
