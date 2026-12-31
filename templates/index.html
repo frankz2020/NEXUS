@@ -1336,7 +1336,7 @@
                         <div class="form-group">
                             <label class="gdoc-image-toggle">
                                 <input type="checkbox" id="pipelineHoliday">
-                                <span>Holiday mode (a curated selection of campus news)</span>
+                                <span>Preliminary mode</span>
                             </label>
                         </div>
                         <div class="form-group">
@@ -2105,7 +2105,7 @@
                 renderTasks();
                 
                 subscribeToTask(data.task_id);
-                showToast(holiday_mode ? 'Pipeline started in holiday mode' : 'Pipeline started');
+                showToast(holiday_mode ? 'Pipeline started in preliminary mode' : 'Pipeline started');
                 
             } catch (e) {
                 showToast('Failed to start pipeline', 'error');
